@@ -533,7 +533,7 @@ def validate_item_data(data, partial=False):
 
 
 @app.post("/api/items")
-@admin_required
+@staff_required
 def api_create_item():
     data = request.get_json(silent=True) or {}
     try:

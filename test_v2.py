@@ -105,10 +105,19 @@ check("新增库存小数数量被拒绝", s == 400 and "整数" in d.get("error
 s, d = call(keeper, "POST", "/api/login", {"username": "keeper_v2", "password": "keeper123"})
 check("库管员登录", s == 200 and d["user"]["role"] == "keeper")
 
-s, d = call(keeper, "POST", "/api/items", {"name": "验证V2越权"})
-check("库管员不能新增库存条目", s == 403)
+s, d = call(keeper, "POST", "/api/items", {
+    "name": "验证V2库管新增", "category": "白酒", "unit": "瓶",
+    "quantity": 1, "purchase_price": 10, "sale_price": 20,
+})
+check("库管员可新增库存条目", s == 200 and d.get("item", {}).get("name") == "验证V2库管新增", str(d)[:120])
+keeper_item_id = d.get("item", {}).get("id") if s == 200 else None
 s, d = call(keeper, "PUT", f"/api/items/{item_id}", {"sale_price": 1})
 check("库管员不能编辑库存条目", s == 403)
+if keeper_item_id:
+    s, d = call(keeper, "DELETE", f"/api/items/{keeper_item_id}")
+    check("库管员不能删除库存条目", s == 403)
+    s, d = call(admin, "DELETE", f"/api/items/{keeper_item_id}")
+    check("管理员可删除库管新增条目", s == 200)
 s, d = call(keeper, "POST", f"/api/items/{item_id}/stock", {
     "type": "in", "quantity": 3, "note": "库管员入库", "photos": [JPG],
 })

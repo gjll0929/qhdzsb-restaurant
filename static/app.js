@@ -71,7 +71,7 @@
   function renderUser() {
     $('userName').textContent = window.CURRENT_USER.username;
     $('userRole').textContent = ROLE_TEXT[ROLE] || ROLE;
-    $('stockToolbar').style.display = IS_ADMIN ? 'flex' : 'none';
+    $('stockToolbar').style.display = CAN_MANAGE ? 'flex' : 'none';
     $('newOrderBtn').style.display = CAN_MANAGE ? 'inline-flex' : 'none';
     $('reportBtn').style.display = IS_ADMIN ? 'inline-flex' : 'none';
     $('clearRecordsBtn').style.display = IS_ADMIN ? 'inline-flex' : 'none';
@@ -146,7 +146,7 @@
     var hasFilter = kw || cat;
     if (!items.length) {
       $('emptyState').style.display = 'block';
-      $('emptySub').textContent = hasFilter ? '该条件下没有酒水，换个分类或关键词试试' : (IS_ADMIN ? '点上方“添加酒水”添加第一款酒水' : '请联系管理员添加');
+      $('emptySub').textContent = hasFilter ? '该条件下没有酒水，换个分类或关键词试试' : (CAN_MANAGE ? '点上方“添加酒水”添加第一款酒水' : '请联系管理员添加');
       list.innerHTML = '';
       return;
     }
@@ -190,7 +190,7 @@
 
   function openEdit(item) {
     $('editTitle').textContent = item ? '编辑酒水' : '新增酒水';
-    $('deleteBtn').style.display = item ? 'block' : 'none';
+    $('deleteBtn').style.display = (item && IS_ADMIN) ? 'block' : 'none';
     fillCategorySelect();
     if (item) {
       $('editId').value = item.id;
@@ -455,7 +455,7 @@
     $('statsGrid').parentNode.style.display = showStock ? 'block' : 'none';
     document.querySelector('.filter-wrap').style.display = showStock ? 'block' : 'none';
     $('listWrap').style.display = showStock ? 'block' : 'none';
-    $('stockToolbar').style.display = (showStock && IS_ADMIN) ? 'flex' : 'none';
+    $('stockToolbar').style.display = (showStock && CAN_MANAGE) ? 'flex' : 'none';
     $('ordersPanel').style.display = tab === 'orders' ? 'block' : 'none';
     $('recordsPanel').style.display = tab === 'records' ? 'block' : 'none';
     $('settingsPanel').style.display = tab === 'settings' ? 'block' : 'none';
