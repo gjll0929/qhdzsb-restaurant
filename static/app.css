@@ -560,3 +560,88 @@ textarea.field-input:focus { background: #fff; box-shadow: 0 0 0 3px rgba(0, 122
   .nav-item { flex: 0 0 140px; flex-direction: row; gap: 6px; font-size: 12.5px; }
   .nav-ico { width: 21px; height: 21px; }
 }
+
+/* ===== v5：商品缩略图 / 临期预警 / 盘点 / 餐具 ===== */
+.item-thumb {
+  width: 54px; height: 54px; flex: 0 0 54px; border-radius: 11px; overflow: hidden;
+  background: var(--fill); display: flex; align-items: center; justify-content: center;
+  box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .06); text-decoration: none;
+}
+.item-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.item-thumb.placeholder { color: rgba(60, 60, 67, .25); }
+.item-thumb.placeholder svg.ico { width: 24px; height: 24px; }
+.item-card.near-expire { box-shadow: inset 3px 0 0 var(--danger), var(--shadow-sm); }
+.tag.expire-tag { background: var(--danger-tint); color: var(--danger); font-weight: 600; }
+.tag.expire-tag.expired { background: var(--danger); color: #fff; }
+.expire-banner {
+  display: flex; align-items: center; gap: 7px; margin: 10px 16px 0;
+  padding: 9px 12px; border-radius: 12px; cursor: pointer;
+  background: var(--danger-tint); color: var(--danger); font-size: 13px; font-weight: 600;
+}
+.expire-banner svg.ico { width: 16px; height: 16px; flex: 0 0 auto; }
+.expire-banner.active { box-shadow: 0 0 0 2px rgba(255, 59, 48, .28); }
+.nav-6 .nav-item { font-size: 10px; }
+.nav-6 .nav-ico { width: 23px; height: 23px; }
+
+/* 盘点 */
+.order-count { font-size: 13px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
+.order-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.oc-chip { display: inline-block; font-size: 11.5px; padding: 3px 8px; border-radius: 7px; background: var(--fill); font-weight: 600; color: var(--text-2); }
+.oc-chip.profit { background: var(--primary-tint); color: var(--primary); }
+.oc-chip.loss { background: var(--danger-tint); color: var(--danger); }
+.order-note { font-size: 12.5px; color: var(--text-3); margin-top: 6px; }
+.st-card { cursor: pointer; }
+.st-info { background: var(--fill-2); border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; }
+.st-info-row { display: flex; justify-content: space-between; align-items: center; font-size: 14px; font-weight: 600; gap: 8px; }
+.st-info-sub { font-size: 12px; color: var(--text-3); margin-top: 5px; }
+.st-head, .st-row { display: grid; grid-template-columns: minmax(0, 1fr) 88px 64px; gap: 8px; align-items: center; }
+.st-head { padding: 4px 6px 6px; font-size: 11.5px; color: var(--text-3); }
+.st-head span:nth-child(2), .st-row > :nth-child(2) { text-align: center; }
+.st-head span:nth-child(3), .st-row > :nth-child(3) { text-align: right; }
+.st-rows { display: flex; flex-direction: column; gap: 8px; }
+.st-row { background: var(--fill-2); border-radius: 12px; padding: 9px 10px; }
+.st-name { font-size: 14.5px; font-weight: 600; word-break: break-all; }
+.st-sub { font-size: 11.5px; color: var(--text-3); margin-top: 2px; }
+.st-actual.field-input {
+  width: 100%; height: 38px; padding: 0 6px; text-align: center; font-size: 16px;
+  border: none; border-radius: 9px; background: #fff;
+  box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08); color: var(--text);
+}
+.st-actual.field-input:focus { box-shadow: 0 0 0 2.5px rgba(0, 122, 255, .25); }
+.st-actual-ro { text-align: center; font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.st-un { display: block; font-size: 10px; color: var(--text-3); font-weight: 400; }
+.st-diff { text-align: right; font-size: 15px; font-weight: 700; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.st-diff.profit, .profit { color: var(--primary); }
+.st-diff.loss, .loss { color: var(--danger); }
+.st-summary {
+  display: flex; justify-content: space-between; gap: 10px; margin-top: 12px;
+  padding: 11px 14px; background: var(--fill-2); border-radius: 12px;
+  font-size: 13px; color: var(--text-2);
+}
+.st-note { font-size: 12.5px; color: var(--text-3); margin-top: 10px; }
+
+/* 餐具 */
+.tw-stats { display: flex; gap: 8px; margin-bottom: 12px; }
+.tw-stat {
+  flex: 1; background: var(--card); border-radius: 12px; padding: 9px 8px;
+  text-align: center; font-size: 12px; color: var(--text-3); box-shadow: var(--shadow-sm);
+}
+.tw-stat b { display: block; font-size: 19px; color: var(--text); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.tw-stat.warn b { color: var(--danger); }
+.tw-log-title { font-size: 13px; font-weight: 600; color: var(--text-2); margin: 18px 0 8px; }
+.tw-logs { display: flex; flex-direction: column; gap: 6px; padding-bottom: 20px; }
+.tw-log {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+  background: var(--card); border-radius: 11px; padding: 9px 12px; font-size: 13px;
+  box-shadow: var(--shadow-sm);
+}
+.tw-log-name { font-weight: 600; }
+.tw-log-act { font-weight: 700; font-variant-numeric: tabular-nums; }
+.tw-log-time { margin-left: auto; font-size: 11.5px; color: var(--text-3); }
+.tw-log-empty { font-size: 12.5px; color: var(--text-3); text-align: center; padding: 14px; background: var(--fill-2); border-radius: 12px; }
+#stocktakePanel, #tablewarePanel { padding-bottom: 88px; }
+.st-head, .st-row { grid-template-columns: minmax(0, 1fr) 84px 60px; }
+@media (min-width: 700px) {
+  .nav-6 .nav-item { flex: 0 0 116px; }
+  .expire-banner { max-width: 828px; margin-left: auto; margin-right: auto; }
+}

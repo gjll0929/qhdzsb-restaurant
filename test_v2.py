@@ -112,7 +112,7 @@ s, d = call(keeper, "POST", "/api/items", {
 check("库管员可新增库存条目", s == 200 and d.get("item", {}).get("name") == "验证V2库管新增", str(d)[:120])
 keeper_item_id = d.get("item", {}).get("id") if s == 200 else None
 s, d = call(keeper, "PUT", f"/api/items/{item_id}", {"sale_price": 1})
-check("库管员不能编辑库存条目", s == 403)
+check("库管员可编辑库存条目", s == 200 and d.get("item", {}).get("sale_price") == 1, str(d)[:100])
 if keeper_item_id:
     s, d = call(keeper, "DELETE", f"/api/items/{keeper_item_id}")
     check("库管员不能删除库存条目", s == 403)

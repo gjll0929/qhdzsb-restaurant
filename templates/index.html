@@ -28,6 +28,8 @@
     <symbol id="i-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6.5-5.7-6.5-10.5a6.5 6.5 0 0 1 13 0C18.5 15.3 12 21 12 21z"/><circle cx="12" cy="10.4" r="2.2"/></symbol>
     <symbol id="i-ellipsis" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5.5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18.5" cy="12" r="1.6"/></symbol>
     <symbol id="i-cup" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 3h9l-1.2 7.2a3.3 3.3 0 0 1-6.6 0z"/><path d="M12 13.4V20M8.6 20h6.8"/></symbol>
+    <symbol id="i-clipboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="14" height="17" rx="2.4"/><path d="M9 4.2V3.4A1.4 1.4 0 0 1 10.4 2h3.2A1.4 1.4 0 0 1 15 3.4v.8"/><path d="m8.8 12.4 2.2 2.2 4.2-4.4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.4V12l3 1.9"/></symbol>
   </svg>
 
   <!-- 顶部栏（iOS 毛玻璃导航栏） -->
@@ -48,6 +50,7 @@
       <div class="stat-card"><div class="stat-num" id="statValue">-</div><div class="stat-label">库存货值(进)</div></div>
       <div class="stat-card warn" id="statLowCard"><div class="stat-num" id="statLow">-</div><div class="stat-label">低库存项</div></div>
     </div>
+    <div class="expire-banner" id="expireBanner" style="display:none"></div>
   </section>
 
   <!-- 搜索与筛选 -->
@@ -76,9 +79,11 @@
   </div>
 
   <!-- 底部导航（iOS Tab Bar） -->
-  <nav class="bottom-nav nav-4">
+  <nav class="bottom-nav nav-6">
     <button class="nav-item active" data-tab="stock"><svg class="nav-ico"><use href="#i-stock"></use></svg><span>库存</span></button>
     <button class="nav-item" data-tab="orders"><svg class="nav-ico"><use href="#i-orders"></use></svg><span>出库单</span></button>
+    <button class="nav-item" data-tab="stocktake"><svg class="nav-ico"><use href="#i-clipboard"></use></svg><span>盘点</span></button>
+    <button class="nav-item" data-tab="tableware"><svg class="nav-ico"><use href="#i-cup"></use></svg><span>餐具</span></button>
     <button class="nav-item" data-tab="records"><svg class="nav-ico"><use href="#i-records"></use></svg><span>记录</span></button>
     <button class="nav-item" data-tab="settings"><svg class="nav-ico"><use href="#i-settings"></use></svg><span>设置</span></button>
   </nav>
@@ -110,6 +115,16 @@
           <div><label>售价 (¥)</label><input id="f_sale" type="number" step="0.01" min="0" value="0" class="field-input"></div>
         </div>
         <div class="form-row"><label>存放位置</label><input id="f_location" class="field-input" placeholder="如 A柜第2层"></div>
+        <div class="form-row">
+          <label>商品照片（可选，库存列表显示缩略图）</label>
+          <div class="photo-grid" id="itemPhotoBox"></div>
+          <input type="file" id="itemPhotoInput" accept="image/*" style="display:none">
+        </div>
+        <div class="form-row-2">
+          <div><label>生产日期</label><input id="f_prod_date" type="date" class="field-input"></div>
+          <div><label>保质期（天）</label><input id="f_shelf_days" type="number" step="1" min="0" inputmode="numeric" value="0" class="field-input" placeholder="0=不管理"></div>
+        </div>
+        <div class="form-row"><label>临期提醒（提前天数，0=默认30天）</label><input id="f_warn_days" type="number" step="1" min="0" inputmode="numeric" value="0" class="field-input"></div>
       </form>
       <div class="modal-foot">
         <button class="btn btn-ghost" data-close="editModal">取消</button>
@@ -327,6 +342,144 @@
     </div>
   </div>
 
+  <!-- 盘点页（酒水：管理员/库管员；餐具：管理员/结算员） -->
+  <div class="page-panel" id="stocktakePanel" style="display:none">
+    <div class="panel-head">
+      <h2 class="page-title" id="stTitle">库存盘点</h2>
+      <div class="panel-actions">
+        <button class="btn btn-primary btn-sm" id="stNewBtn"><svg class="ico"><use href="#i-plus"></use></svg>新建盘点</button>
+      </div>
+    </div>
+    <div class="order-filter segmented" id="stKindBar" style="display:none">
+      <button class="cat-chip active" data-stkind="liquor">酒水盘点</button>
+      <button class="cat-chip" data-stkind="tableware">餐具盘点</button>
+    </div>
+    <div class="order-list" id="stList"></div>
+  </div>
+
+  <!-- 餐具库存页（管理员/结算员） -->
+  <div class="page-panel" id="tablewarePanel" style="display:none">
+    <div class="panel-head">
+      <h2 class="page-title">餐具库存</h2>
+      <div class="panel-actions">
+        <button class="btn btn-ghost btn-sm" id="twStocktakeBtn">餐具盘点</button>
+        <button class="btn btn-primary btn-sm" id="twAddBtn"><svg class="ico"><use href="#i-plus"></use></svg>添加餐具</button>
+      </div>
+    </div>
+    <div class="tw-stats" id="twStats"></div>
+    <div class="item-list" id="twList"></div>
+    <div class="tw-log-title">最近变动</div>
+    <div class="tw-logs" id="twLogs"></div>
+  </div>
+
+  <!-- 新建盘点弹窗 -->
+  <div class="modal" id="stCreateModal">
+    <div class="modal-mask" data-close="stCreateModal"></div>
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2 id="stCreateTitle">新建盘点</h2>
+        <button class="modal-close" data-close="stCreateModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <label>盘点范围</label>
+          <div class="chip-select" id="stScopeChips">
+            <button type="button" class="sel-chip active" data-scope="all">全量盘点</button>
+            <button type="button" class="sel-chip" data-scope="category">按分类盘点</button>
+          </div>
+        </div>
+        <div class="form-row" id="stCatRow" style="display:none">
+          <label>选择分类</label>
+          <select id="stCatSelect" class="field-input"></select>
+        </div>
+        <div class="form-row"><label>备注</label><input id="stNote" class="field-input" placeholder="可选，如 月末盘点"></div>
+        <p class="settle-tip">创建后自动带入当前账面库存，逐项录入实盘数量；完成盘点后系统自动调整库存、生成盘盈/盘亏流水并永久留痕。</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="stCreateModal">取消</button>
+        <button class="btn btn-primary" id="stCreateOk">开始盘点</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 盘点详情弹窗 -->
+  <div class="modal" id="stDetailModal">
+    <div class="modal-mask" data-close="stDetailModal"></div>
+    <div class="modal-sheet modal-sheet-wide">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2 id="stDetailTitle">盘点详情</h2>
+        <button class="modal-close" data-close="stDetailModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body" id="stDetailBody"></div>
+      <div class="modal-foot" id="stDetailFoot"></div>
+    </div>
+  </div>
+
+  <!-- 餐具编辑弹窗 -->
+  <div class="modal" id="twEditModal">
+    <div class="modal-mask" data-close="twEditModal"></div>
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2 id="twEditTitle">添加餐具</h2>
+        <button class="modal-close" data-close="twEditModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="twEditId">
+        <div class="form-row"><label>名称 <b>*</b></label><input id="tw_name" class="field-input" placeholder="如 骨碟 / 红酒杯"></div>
+        <div class="form-row-2">
+          <div><label>分类</label><input id="tw_category" class="field-input" placeholder="如 瓷器 / 玻璃" list="twCatList"><datalist id="twCatList"></datalist></div>
+          <div><label>单位</label><input id="tw_unit" class="field-input" value="个" placeholder="个/套"></div>
+        </div>
+        <div class="form-row-2">
+          <div><label>规格</label><input id="tw_spec" class="field-input" placeholder="如 10寸"></div>
+          <div><label>存放位置</label><input id="tw_location" class="field-input" placeholder="如 餐具柜A"></div>
+        </div>
+        <div class="form-row-2">
+          <div><label>当前数量</label><input id="tw_quantity" type="number" step="1" min="0" inputmode="numeric" value="0" class="field-input"></div>
+          <div><label>低库存阈值</label><input id="tw_threshold" type="number" step="1" min="0" inputmode="numeric" value="0" class="field-input"></div>
+        </div>
+        <div class="form-row">
+          <label>照片（可选）</label>
+          <div class="photo-grid" id="twPhotoBox"></div>
+          <input type="file" id="twPhotoInput" accept="image/*" style="display:none">
+        </div>
+        <div class="form-row"><label>备注</label><input id="tw_note" class="field-input" placeholder="可选"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="twEditModal">取消</button>
+        <button class="btn btn-primary" id="twSaveBtn">保存</button>
+        <button class="btn btn-danger" id="twDeleteBtn" style="display:none;margin-right:auto">删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 餐具入库/领用弹窗 -->
+  <div class="modal" id="twStockModal">
+    <div class="modal-mask" data-close="twStockModal"></div>
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2 id="twStockTitle">餐具入库</h2>
+        <button class="modal-close" data-close="twStockModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="stock-target" id="twStockTarget"></div>
+        <div class="form-row"><label>数量</label><input id="tw_s_quantity" type="number" step="1" min="1" inputmode="numeric" class="field-input" placeholder="输入整数数量"></div>
+        <div class="quick-qty">
+          <button type="button" data-twqty="1">1</button><button type="button" data-twqty="2">2</button><button type="button" data-twqty="6">6</button><button type="button" data-twqty="12">12</button>
+        </div>
+        <div class="form-row" style="margin-top:12px"><label>备注</label><input id="tw_s_note" class="field-input" placeholder="可选"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="twStockModal">取消</button>
+        <button class="btn btn-primary" id="twStockConfirm">确认</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 记录页 -->
   <div class="page-panel" id="recordsPanel" style="display:none">
     <div class="panel-head">
@@ -382,7 +535,7 @@
     <div class="settings-section">
       <button class="btn btn-ghost btn-block" id="logoutBtn">退出登录</button>
     </div>
-    <p class="version-note">酒水库存系统 v4 · 局域网协同版</p>
+    <p class="version-note">酒水库存系统 v5 · 局域网协同版</p>
   </div>
 
   <!-- 提示 -->

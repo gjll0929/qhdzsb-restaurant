@@ -1,11 +1,26 @@
 # -*- coding: utf-8 -*-
 """为本地截图验收准备一组演示数据（仅本地开发库使用）。"""
-import json, base64, urllib.request, http.cookiejar
-from datetime import date
+import json, base64, struct, zlib, urllib.request, http.cookiejar
+from datetime import date, timedelta
 
 BASE = "http://127.0.0.1:5000"
 PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 TODAY = date.today().strftime("%Y-%m-%d")
+
+
+def make_png(rgb, size=64):
+    """生成纯色小 PNG（用于演示商品照片缩略图）。"""
+    r, g, b = rgb
+    raw = b"".join(b"\x00" + bytes([r, g, b]) * size for _ in range(size))
+
+    def chunk(tag, data):
+        c = struct.pack(">I", len(data)) + tag + data
+        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)) \
+        + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    return "data:image/png;base64," + base64.b64encode(png).decode()
+
 
 jar = http.cookiejar.CookieJar()
 op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
@@ -32,16 +47,21 @@ call("POST", "/api/users", {"username": "keeper_demo", "password": "keeper123", 
 call("POST", "/api/users", {"username": "cashier_demo", "password": "cashier123", "role": "cashier"})
 
 items = {}
-for name, cat, spec, unit, qty, pp, sp in [
-    ("演示-飞天茅台", "白酒", "500ml", "瓶", 24, 1500, 2499),
-    ("演示-国窖1573", "白酒", "500ml", "瓶", 18, 700, 1099),
-    ("演示-青岛啤酒", "啤酒", "330ml", "箱", 40, 40, 60),
-    ("演示-农夫山泉", "饮料", "550ml", "瓶", 60, 1, 3),
-    ("演示-软中华", "烟", "条", "条", 10, 55, 70),
-]:
+rows = [
+    ("演示-飞天茅台", "酒水", "500ml", "瓶", 24, 1500, 2499, (168, 112, 58), (date.today() - timedelta(days=200)).strftime("%Y-%m-%d"), 3650, 180),
+    ("演示-国窖1573", "酒水", "500ml", "瓶", 18, 700, 1099, (190, 40, 40), (date.today() - timedelta(days=140)).strftime("%Y-%m-%d"), 1825, 120),
+    ("演示-青岛啤酒", "酒水", "330ml", "箱", 40, 40, 60, (40, 120, 190), (date.today() - timedelta(days=350)).strftime("%Y-%m-%d"), 360, 60),
+    ("演示-农夫山泉", "水饮", "550ml", "瓶", 60, 1, 3, (60, 160, 210), "", 0, 0),
+    ("演示-软中华", "烟", "条", "条", 10, 55, 70, (200, 50, 50), "", 0, 0),
+    ("演示-张裕干红", "红酒", "750ml", "瓶", 12, 120, 268, (110, 24, 44), (date.today() - timedelta(days=700)).strftime("%Y-%m-%d"), 365, 30),
+    ("演示-A4打印纸", "办公", "70g/箱", "箱", 8, 95, 130, (230, 230, 235), "", 0, 0),
+]
+for name, cat, spec, unit, qty, pp, sp, color, prod, shelf, warn in rows:
     r = call("POST", "/api/items", {
         "name": name, "category": cat, "spec": spec, "unit": unit, "quantity": qty,
         "purchase_price": pp, "sale_price": sp, "low_stock_threshold": 5,
+        "photo": make_png(color), "production_date": prod, "shelf_days": shelf, "warn_days": warn,
+        "location": "A柜",
     })
     items[name] = r["item"]["id"]
 
@@ -102,4 +122,43 @@ submit(o4["id"], {0: 0, 1: 10}, 100, 12, [], "内部")
 call("POST", "/api/login", {"username": "keeper_demo", "password": "keeper123"})
 call("POST", f"/api/temp-orders/{o3['id']}/review", {"action": "reject", "note": "软中华退回数量与实物不符，请核对"})
 call("POST", f"/api/temp-orders/{o4['id']}/review", {"action": "approve", "note": "实物核对无误"})
-print("demo data ready", o1["id"], o2["id"], o3["id"], o4["id"])
+
+# 餐具演示数据（结算员）
+call("POST", "/api/login", {"username": "cashier_demo", "password": "cashier123"})
+tw = {}
+for name, cat, spec, unit, qty, loc, thr, color in [
+    ("演示-骨碟", "瓷器", "10寸", "个", 86, "餐具柜A", 40, (235, 235, 240)),
+    ("演示-红酒杯", "玻璃", "350ml", "个", 32, "餐具柜B", 40, (170, 200, 230)),
+    ("演示-汤碗", "瓷器", "8寸", "个", 54, "餐具柜A", 30, (220, 225, 210)),
+    ("演示-筷子", "木竹", "25cm", "双", 120, "消毒柜", 60, (180, 140, 90)),
+]:
+    r = call("POST", "/api/tableware", {
+        "name": name, "category": cat, "spec": spec, "unit": unit, "quantity": qty,
+        "location": loc, "low_stock_threshold": thr, "photo": make_png(color),
+    })
+    tw[name] = r["item"]["id"]
+call("POST", f"/api/tableware/{tw['演示-红酒杯']}/stock", {"type": "in", "quantity": 12, "note": "新购补货"})
+call("POST", f"/api/tableware/{tw['演示-骨碟']}/stock", {"type": "out", "quantity": 8, "note": "1号厅领用"})
+
+# 餐具盘点（进行中草稿）
+st_tw = call("POST", "/api/stocktakes", {"kind": "tableware", "scope": "all", "note": "月末餐具盘点"})["stocktake"]
+call("PUT", f"/api/stocktakes/{st_tw['id']}", {"items": [{"id": st_tw["items"][0]["id"], "actual_qty": 80}]})
+
+# 酒水盘点：已完成一张 + 进行中一张（管理员）
+call("POST", "/api/login", {"username": "admin", "password": "admin123"})
+for st in call("GET", "/api/stocktakes?kind=liquor")["stocktakes"]:
+    if st["status"] == "draft":
+        call("DELETE", f"/api/stocktakes/{st['id']}")
+st_done = call("POST", "/api/stocktakes", {"kind": "liquor", "scope": "category", "category": "酒水", "note": "月中酒水盘点"})["stocktake"]
+done_items = []
+for it in st_done["items"]:
+    if it["item_name"] == "演示-飞天茅台":
+        done_items.append({"id": it["id"], "actual_qty": int(it["book_qty"]) - 1})
+    elif it["item_name"] == "演示-青岛啤酒":
+        done_items.append({"id": it["id"], "actual_qty": int(it["book_qty"]) + 2})
+call("POST", f"/api/stocktakes/{st_done['id']}/confirm", {"items": done_items, "note": "实物盘点完成"})
+st_draft = call("POST", "/api/stocktakes", {"kind": "liquor", "scope": "all", "note": "月末全量盘点"})["stocktake"]
+call("PUT", f"/api/stocktakes/{st_draft['id']}", {
+    "items": [{"id": st_draft["items"][0]["id"], "actual_qty": int(st_draft["items"][0]["book_qty"]) + 1}]
+})
+print("demo data ready", o1["id"], o2["id"], o3["id"], o4["id"], "st:", st_done["id"], st_draft["id"], st_tw["id"])

@@ -19,7 +19,9 @@
     currentTab: 'stock',
     stockType: 'in',
     stockItemId: null,
-    stockPhotos: []
+    stockPhotos: [],
+    itemPhoto: '',
+    expireOnly: false
   };
 
   /* ---------- 工具 ---------- */
@@ -75,13 +77,18 @@
     $('newOrderBtn').style.display = CAN_MANAGE ? 'inline-flex' : 'none';
     $('reportBtn').style.display = IS_ADMIN ? 'inline-flex' : 'none';
     $('clearRecordsBtn').style.display = IS_ADMIN ? 'inline-flex' : 'none';
-    if (IS_CASHIER) {
-      // 结算员仅可访问出库单模块（设置页仅保留修改密码/退出）
-      Array.prototype.forEach.call(document.querySelectorAll('.nav-item'), function (n) {
-        var t = n.getAttribute('data-tab');
-        if (t === 'stock' || t === 'records') n.style.display = 'none';
-      });
-    }
+    // 各角色可见的底部入口
+    var allowed = {
+      admin: ['stock', 'orders', 'stocktake', 'tableware', 'records', 'settings'],
+      keeper: ['stock', 'orders', 'stocktake', 'records', 'settings'],
+      cashier: ['orders', 'tableware', 'stocktake', 'settings'],
+      viewer: ['stock', 'orders', 'records', 'settings']
+    }[ROLE] || ['stock', 'orders', 'records', 'settings'];
+    Array.prototype.forEach.call(document.querySelectorAll('.nav-item'), function (n) {
+      var t = n.getAttribute('data-tab');
+      n.style.display = allowed.indexOf(t) >= 0 ? '' : 'none';
+    });
+    if (IS_ADMIN) $('stKindBar').style.display = 'flex';
   }
 
   /* ---------- 分类栏 ---------- */
@@ -107,6 +114,19 @@
     $('statValue').textContent = '¥' + fmtNum(s.stock_value);
     $('statLow').textContent = s.low_count;
     $('statLowCard').classList.toggle('alert', s.low_count > 0);
+    // 临期 / 过期预警条
+    var banner = $('expireBanner');
+    var n = s.expire_count || 0;
+    if (n > 0) {
+      banner.style.display = 'flex';
+      banner.classList.toggle('active', !!state.expireOnly);
+      banner.innerHTML = icon('clock') + '<span>临期 / 过期预警：' + n + ' 项' +
+        (s.expired_count ? '（已过期 ' + s.expired_count + ' 项）' : '') +
+        '，点击' + (state.expireOnly ? '查看全部' : '只看这些') + '</span>';
+    } else {
+      banner.style.display = 'none';
+      state.expireOnly = false;
+    }
   }
   function loadStats() { /* 统计已随 /api/items 一并返回，无需单独请求 */ }
 
@@ -138,12 +158,13 @@
     var cat = state.category;
     // 搜索 + 分类全部在前端即时过滤，零请求、零等待
     var items = state.items.filter(function (it) {
+      if (state.expireOnly && !it.near_expire) return false;
       if (cat && it.category !== cat) return false;
       if (!kw) return true;
       var hay = ((it.name || '') + ' ' + (it.spec || '') + ' ' + (it.location || '') + ' ' + (it.category || '')).toLowerCase();
       return hay.indexOf(kw) >= 0;
     });
-    var hasFilter = kw || cat;
+    var hasFilter = kw || cat || state.expireOnly;
     if (!items.length) {
       $('emptyState').style.display = 'block';
       $('emptySub').textContent = hasFilter ? '该条件下没有酒水，换个分类或关键词试试' : (CAN_MANAGE ? '点上方“添加酒水”添加第一款酒水' : '请联系管理员添加');
@@ -158,19 +179,26 @@
       if (it.location) meta.push('<span>' + icon('pin') + esc(it.location) + '</span>');
       meta.push('<span>进 ¥' + fmtNum(it.purchase_price) + ' · 售 ¥' + fmtNum(it.sale_price) + '</span>');
       var lowTag = it.low ? '<span class="tag low-tag">低库存 ≤' + fmtNum(it.low_stock_threshold) + '</span>' : '';
+      var expTag = '';
+      if (it.expired) expTag = '<span class="tag expire-tag expired">已过期 ' + Math.abs(it.days_left) + ' 天</span>';
+      else if (it.near_expire) expTag = '<span class="tag expire-tag">' + (it.days_left === 0 ? '今天到期' : '临期 ' + it.days_left + ' 天') + '</span>';
+      var thumb = it.photo
+        ? '<a class="item-thumb" href="' + esc(it.photo) + '" target="_blank" rel="noopener"><img src="' + esc(it.photo) + '" alt="商品照片" loading="lazy"></a>'
+        : '<div class="item-thumb placeholder">' + icon('stock') + '</div>';
       var actions = '';
       if (CAN_MANAGE) {
-        // 出库一律走「出库单」，库存卡片只保留入库（管理员另有编辑）
+        // 出库一律走「出库单」，库存卡片保留入库；管理员和库管员均可编辑
         actions = '<div class="item-actions">' +
           '<button class="act-in" data-act="in" data-id="' + it.id + '">' + icon('up') + '入库</button>' +
-          (IS_ADMIN ? '<button class="act-edit" data-act="edit" data-id="' + it.id + '">' + icon('edit') + '编辑</button>' : '') +
+          '<button class="act-edit" data-act="edit" data-id="' + it.id + '">' + icon('edit') + '编辑</button>' +
           '</div>';
       }
-      return '<div class="item-card' + (it.low ? ' low' : '') + '">' +
+      return '<div class="item-card' + (it.low ? ' low' : '') + (it.near_expire ? ' near-expire' : '') + '">' +
         '<div class="item-top">' +
+          thumb +
           '<div class="item-main">' +
             '<div class="item-name">' + esc(it.name) + '</div>' +
-            '<div class="item-meta">' + meta.join('') + lowTag + '</div>' +
+            '<div class="item-meta">' + meta.join('') + lowTag + expTag + '</div>' +
           '</div>' +
           '<div class="item-qty"><span class="qty-num">' + fmtNum(it.quantity) + '</span><span class="qty-unit">' + esc(it.unit) + '</span></div>' +
         '</div>' + actions +
@@ -192,6 +220,8 @@
     $('editTitle').textContent = item ? '编辑酒水' : '新增酒水';
     $('deleteBtn').style.display = (item && IS_ADMIN) ? 'block' : 'none';
     fillCategorySelect();
+    state.itemPhoto = (item && item.photo) || '';
+    renderItemPhoto();
     if (item) {
       $('editId').value = item.id;
       $('f_name').value = item.name;
@@ -203,13 +233,34 @@
       $('f_purchase').value = item.purchase_price;
       $('f_sale').value = item.sale_price;
       $('f_location').value = item.location;
+      $('f_prod_date').value = item.production_date || '';
+      $('f_shelf_days').value = item.shelf_days || 0;
+      $('f_warn_days').value = item.warn_days || 0;
     } else {
       $('editForm').reset();
       $('editId').value = '';
       $('f_unit').value = '瓶';
       $('f_threshold').value = '5';
+      $('f_prod_date').value = '';
+      $('f_shelf_days').value = '0';
+      $('f_warn_days').value = '0';
     }
     openModal('editModal');
+  }
+
+  function renderItemPhoto() {
+    var box = $('itemPhotoBox');
+    var html = '';
+    if (state.itemPhoto) {
+      html += '<div class="ph-item"><img src="' + esc(state.itemPhoto) + '" alt="商品照片">' +
+        '<button type="button" class="ph-del" id="itemPhotoDel">✕</button></div>';
+    }
+    html += '<button type="button" class="ph-add" id="itemPhotoAdd">' + icon('camera') +
+      '<span>' + (state.itemPhoto ? '更换照片' : '拍照/选图') + '</span></button>';
+    box.innerHTML = html;
+    $('itemPhotoAdd').addEventListener('click', function () { $('itemPhotoInput').click(); });
+    var del = $('itemPhotoDel');
+    if (del) del.addEventListener('click', function () { state.itemPhoto = ''; renderItemPhoto(); });
   }
 
   function saveEdit() {
@@ -222,11 +273,18 @@
       low_stock_threshold: $('f_threshold').value,
       purchase_price: $('f_purchase').value,
       sale_price: $('f_sale').value,
-      location: $('f_location').value.trim()
+      location: $('f_location').value.trim(),
+      photo: state.itemPhoto || '',
+      production_date: $('f_prod_date').value || '',
+      shelf_days: $('f_shelf_days').value || '0',
+      warn_days: $('f_warn_days').value || '0'
     };
     if (!payload.name) { toast('请填写名称'); return; }
     if (!/^\d+$/.test(String(payload.quantity).trim()) || !/^\d+$/.test(String(payload.low_stock_threshold).trim())) {
       toast('当前数量、低库存阈值必须为整数'); return;
+    }
+    if (!/^\d+$/.test(String(payload.shelf_days).trim()) || !/^\d+$/.test(String(payload.warn_days).trim())) {
+      toast('保质期天数、临期提醒天数必须为整数'); return;
     }
     var id = $('editId').value;
     var req = id ? api('/api/items/' + id, { method: 'PUT', body: payload })
@@ -457,9 +515,18 @@
     $('listWrap').style.display = showStock ? 'block' : 'none';
     $('stockToolbar').style.display = (showStock && CAN_MANAGE) ? 'flex' : 'none';
     $('ordersPanel').style.display = tab === 'orders' ? 'block' : 'none';
+    $('stocktakePanel').style.display = tab === 'stocktake' ? 'block' : 'none';
+    $('tablewarePanel').style.display = tab === 'tableware' ? 'block' : 'none';
     $('recordsPanel').style.display = tab === 'records' ? 'block' : 'none';
     $('settingsPanel').style.display = tab === 'settings' ? 'block' : 'none';
     if (tab === 'orders') { if (orderState.orders.length) renderOrders(); loadOrders(); }
+    if (tab === 'stocktake') {
+      if (IS_CASHIER) stockState.kind = 'tableware';
+      else if (!IS_ADMIN) stockState.kind = 'liquor';
+      syncStKindBar();
+      loadStocktakes();
+    }
+    if (tab === 'tableware') loadTableware();
     if (tab === 'records') {
       if (recordsCache.length) renderRecords(recordsCache);
       loadRecords();
@@ -1399,6 +1466,406 @@
     box.innerHTML = html;
   }
 
+  /* ================= v5：库存盘点（酒水 / 餐具） ================= */
+  var stockState = { kind: 'liquor', scope: 'all', category: '', list: [], current: null };
+
+  function stStatusText(s) { return s === 'done' ? '已完成' : '进行中'; }
+
+  function syncStKindBar() {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-stkind]'), function (b) {
+      b.classList.toggle('active', b.getAttribute('data-stkind') === stockState.kind);
+    });
+    $('stTitle').textContent = stockState.kind === 'tableware' ? '餐具盘点' : '库存盘点';
+    var bar = $('stKindBar');
+    bar.style.display = IS_ADMIN ? 'flex' : 'none';
+  }
+
+  function loadStocktakes() {
+    var box = $('stList');
+    if (!stockState.list.length) box.innerHTML = '<div class="loading">加载中…</div>';
+    api('/api/stocktakes?kind=' + stockState.kind).then(function (res) {
+      stockState.list = res.stocktakes || [];
+      renderStocktakes();
+    }).catch(function (e) {
+      box.innerHTML = '<div class="empty-state"><p>' + esc(e.message) + '</p></div>';
+    });
+  }
+
+  function renderStocktakes() {
+    var box = $('stList');
+    if (!stockState.list.length) {
+      box.innerHTML = '<div class="empty-state"><svg class="empty-icon"><use href="#i-clipboard"></use></svg>' +
+        '<p>暂无盘点单</p><p class="empty-sub">点上方“新建盘点”开始全量或按分类盘点</p></div>';
+      return;
+    }
+    box.innerHTML = stockState.list.map(function (st) {
+      var done = st.status === 'done';
+      var valTxt = st.kind === 'liquor'
+        ? ' / ¥' + fmtMoney(st.profit_value) + ' · ¥' + fmtMoney(st.loss_value) : '';
+      return '<div class="order-card st-card' + (done ? ' done' : '') + '" data-st-id="' + st.id + '">' +
+        '<div class="order-top"><div class="order-room">盘点单 #' + st.id +
+          ' <span class="order-status ' + (done ? 'settled' : 'open') + '">' + stStatusText(st.status) + '</span></div>' +
+          '<div class="order-count">' + st.counted_count + ' / ' + st.item_count + ' 项</div></div>' +
+        '<div class="order-meta">' + (st.scope === 'all' ? '全量盘点' : '分类：' + esc(st.category)) +
+          ' · ' + esc(st.operator) + ' · ' + esc(st.created_at) + '</div>' +
+        (done ? '<div class="order-chips"><span class="oc-chip profit">盘盈 +' + fmtNum(st.profit_qty) +
+          (st.kind === 'liquor' ? ' / ¥' + fmtMoney(st.profit_value) : '') + '</span>' +
+          '<span class="oc-chip loss">盘亏 -' + fmtNum(st.loss_qty) +
+          (st.kind === 'liquor' ? ' / ¥' + fmtMoney(st.loss_value) : '') + '</span></div>' : '') +
+        (st.note ? '<div class="order-note">' + esc(st.note) + '</div>' : '') +
+        '</div>';
+    }).join('');
+    Array.prototype.forEach.call(box.querySelectorAll('[data-st-id]'), function (c) {
+      c.addEventListener('click', function () { openStocktake(parseInt(c.getAttribute('data-st-id'), 10)); });
+    });
+  }
+
+  function openStCreate() {
+    if (stockState.kind === 'tableware' && !tablewareState.items.length) {
+      api('/api/tableware').then(function (res) {
+        tablewareState.items = res.items || [];
+        buildStCreate();
+      }).catch(function (e) { toast(e.message); });
+      return;
+    }
+    buildStCreate();
+  }
+
+  function buildStCreate() {
+    stockState.scope = 'all';
+    stockState.category = '';
+    $('stNote').value = '';
+    $('stCatRow').style.display = 'none';
+    Array.prototype.forEach.call(document.querySelectorAll('#stScopeChips .sel-chip'), function (b) {
+      b.classList.toggle('active', b.getAttribute('data-scope') === 'all');
+    });
+    var cats = [];
+    if (stockState.kind === 'tableware') {
+      (tablewareState.items || []).forEach(function (i) { if (i.category && cats.indexOf(i.category) < 0) cats.push(i.category); });
+    } else {
+      cats = CATEGORIES.slice();
+      state.items.forEach(function (i) { if (i.category && cats.indexOf(i.category) < 0) cats.push(i.category); });
+    }
+    cats = cats.filter(function (c, i, a) { return c && a.indexOf(c) === i; });
+    $('stCatSelect').innerHTML = cats.map(function (c) {
+      return '<option value="' + esc(c) + '">' + esc(c) + '</option>';
+    }).join('');
+    $('stCreateTitle').textContent = stockState.kind === 'tableware' ? '新建餐具盘点' : '新建库存盘点';
+    openModal('stCreateModal');
+  }
+
+  function submitStCreate() {
+    var payload = {
+      kind: stockState.kind,
+      scope: stockState.scope,
+      category: stockState.scope === 'category' ? $('stCatSelect').value : '',
+      note: $('stNote').value.trim()
+    };
+    if (payload.scope === 'category' && !payload.category) { toast('请选择盘点分类'); return; }
+    api('/api/stocktakes', { method: 'POST', body: payload }).then(function (res) {
+      closeModal('stCreateModal');
+      stockState.list = [];
+      loadStocktakes();
+      openStocktakeDetail(res.stocktake);
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  function openStocktake(id) {
+    api('/api/stocktakes/' + id).then(function (res) { openStocktakeDetail(res.stocktake); })
+      .catch(function (e) { toast(e.message); });
+  }
+
+  function openStocktakeDetail(st) {
+    stockState.current = st;
+    var done = st.status === 'done';
+    var money = st.kind === 'liquor';
+    $('stDetailTitle').textContent = (st.kind === 'tableware' ? '餐具盘点' : '库存盘点') + ' #' + st.id;
+    var html = '<div class="st-info">' +
+      '<div class="st-info-row"><span>' + (st.scope === 'all' ? '全量盘点' : '分类：' + esc(st.category)) + '</span>' +
+        '<span class="order-status ' + (done ? 'settled' : 'open') + '">' + stStatusText(st.status) + '</span></div>' +
+      '<div class="st-info-sub">盘点人：' + esc(st.operator) + ' · 创建 ' + esc(st.created_at) +
+        (st.finished_at ? ' · 完成 ' + esc(st.finished_at) : '') + '</div>' +
+      '</div>';
+    html += '<div class="st-head"><span>名称 / 账面数</span><span>实盘数</span><span>盈亏</span></div>';
+    html += '<div class="st-rows">';
+    st.items.forEach(function (it) {
+      var diffCls = it.diff > 0 ? ' profit' : (it.diff < 0 ? ' loss' : '');
+      var diffTxt = it.diff > 0 ? '+' + fmtNum(it.diff) : (it.diff < 0 ? fmtNum(it.diff) : (it.counted ? '0' : '—'));
+      html += '<div class="st-row" data-sid="' + it.id + '" data-book="' + it.book_qty + '">' +
+        '<div class="st-item"><div class="st-name">' + esc(it.item_name) + '</div>' +
+          '<div class="st-sub">账面 ' + fmtNum(it.book_qty) + ' ' + esc(it.unit) +
+          (it.spec ? ' · ' + esc(it.spec) : '') + (money && it.price ? ' · 进 ¥' + fmtNum(it.price) : '') + '</div></div>' +
+        (done
+          ? '<div class="st-actual-ro">' + fmtNum(it.actual_qty) + (it.counted ? '' : '<span class="st-un">未盘</span>') + '</div>'
+          : '<input class="st-actual field-input" type="number" step="1" min="0" inputmode="numeric" value="' +
+            (it.counted ? it.actual_qty : '') + '" placeholder="' + fmtNum(it.book_qty) + '">') +
+        '<div class="st-diff' + diffCls + '">' + diffTxt + '</div>' +
+        '</div>';
+    });
+    html += '</div>';
+    if (done || st.profit_qty || st.loss_qty) {
+      html += '<div class="st-summary"><span>盘盈 <b class="profit">+' + fmtNum(st.profit_qty) +
+        (money ? ' / ¥' + fmtMoney(st.profit_value) : '') + '</b></span>' +
+        '<span>盘亏 <b class="loss">-' + fmtNum(st.loss_qty) +
+        (money ? ' / ¥' + fmtMoney(st.loss_value) : '') + '</b></span></div>';
+    }
+    if (!done) {
+      html += '<div class="form-row" style="margin-top:12px"><label>备注</label><input id="stDetailNote" class="field-input" value="' +
+        esc(st.note || '') + '" placeholder="可选，如 月末盘点"></div>';
+      html += '<p class="settle-tip">录入实盘数量后点“完成盘点”：系统按实盘数调整库存，盘盈/盘亏自动生成流水，单据永久留痕、不可再修改。</p>';
+    } else if (st.note) {
+      html += '<div class="st-note">备注：' + esc(st.note) + '</div>';
+    }
+    $('stDetailBody').innerHTML = html;
+
+    var foot = '';
+    if (done) {
+      foot = '<a class="btn btn-ghost" href="/api/stocktakes/' + st.id + '/export" download>导出 CSV</a>' +
+        '<button class="btn btn-primary" data-close="stDetailModal">关闭</button>';
+    } else {
+      if (IS_ADMIN) foot += '<button class="btn btn-ghost" id="stDeleteBtn">删除</button>';
+      foot += '<button class="btn btn-ghost" id="stSaveBtn">保存草稿</button>' +
+        '<button class="btn btn-primary" id="stConfirmBtn">完成盘点</button>';
+    }
+    $('stDetailFoot').innerHTML = foot;
+    if (!done) {
+      Array.prototype.forEach.call($('stDetailBody').querySelectorAll('.st-actual'), function (inp) {
+        inp.addEventListener('input', function () {
+          var row = inp.closest('.st-row');
+          var book = parseFloat(row.getAttribute('data-book')) || 0;
+          var dEl = row.querySelector('.st-diff');
+          dEl.className = 'st-diff';
+          if (inp.value === '' || isNaN(Number(inp.value))) { dEl.textContent = '—'; return; }
+          var diff = Number(inp.value) - book;
+          dEl.textContent = diff > 0 ? '+' + fmtNum(diff) : fmtNum(diff);
+          if (diff > 0) dEl.classList.add('profit');
+          if (diff < 0) dEl.classList.add('loss');
+        });
+      });
+      $('stSaveBtn').addEventListener('click', function () { submitStocktake(false); });
+      $('stConfirmBtn').addEventListener('click', function () { submitStocktake(true); });
+      if ($('stDeleteBtn')) $('stDeleteBtn').addEventListener('click', function () {
+        if (!confirm('确定删除这张盘点草稿？')) return;
+        api('/api/stocktakes/' + st.id, { method: 'DELETE' }).then(function () {
+          closeModal('stDetailModal');
+          toast('已删除');
+          stockState.list = [];
+          loadStocktakes();
+        }).catch(function (e) { toast(e.message); });
+      });
+    }
+    openModal('stDetailModal');
+  }
+
+  function collectStocktakeItems() {
+    var out = [];
+    var rows = $('stDetailBody').querySelectorAll('.st-row');
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var inp = row.querySelector('.st-actual');
+      if (!inp) continue;
+      var raw = (inp.value || '').trim();
+      if (raw === '') continue;
+      if (!/^\d+$/.test(raw)) throw new Error('实盘数量必须是非负整数');
+      out.push({ id: parseInt(row.getAttribute('data-sid'), 10), actual_qty: parseInt(raw, 10) });
+    }
+    return out;
+  }
+
+  function submitStocktake(confirmDone) {
+    var st = stockState.current;
+    if (!st) return;
+    var items;
+    try { items = collectStocktakeItems(); } catch (e) { toast(e.message); return; }
+    if (confirmDone) {
+      if (!items.length) { toast('请至少录入一项实盘数量'); return; }
+      if (!confirm('完成盘点后将按实盘数调整库存并生成盘盈/盘亏流水，而且不能再修改。确定？')) return;
+    }
+    var noteEl = $('stDetailNote');
+    var payload = { items: items, note: noteEl ? noteEl.value.trim() : (st.note || '') };
+    var url = '/api/stocktakes/' + st.id + (confirmDone ? '/confirm' : '');
+    api(url, { method: confirmDone ? 'POST' : 'PUT', body: payload }).then(function (res) {
+      toast(confirmDone ? '盘点完成，库存已调整' : '草稿已保存');
+      stockState.list = [];
+      loadStocktakes();
+      openStocktakeDetail(res.stocktake);
+      if (confirmDone) {
+        if (CAN_MANAGE) loadItems();
+        if (CAN_SETTLE) loadTableware();
+      }
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  /* ================= v5：餐具库存（结算员 / 管理员） ================= */
+  var tablewareState = { items: [], logs: [], editPhoto: '', stockItem: null, stockType: 'in' };
+
+  function loadTableware() {
+    api('/api/tableware').then(function (res) {
+      tablewareState.items = res.items || [];
+      renderTableware(res.stats || {});
+    }).catch(function (e) { toast(e.message); });
+    api('/api/tableware/logs').then(function (res) {
+      tablewareState.logs = res.logs || [];
+      renderTablewareLogs();
+    }).catch(function () { /* 忽略 */ });
+  }
+
+  function renderTableware(stats) {
+    $('twStats').innerHTML = '<span class="tw-stat">种类 <b>' + (stats.total_sku || 0) + '</b></span>' +
+      '<span class="tw-stat">总数 <b>' + fmtNum(stats.total_qty || 0) + '</b></span>' +
+      '<span class="tw-stat' + (stats.low_count ? ' warn' : '') + '">低库存 <b>' + (stats.low_count || 0) + '</b></span>';
+    var box = $('twList');
+    if (!tablewareState.items.length) {
+      box.innerHTML = '<div class="empty-state"><svg class="empty-icon"><use href="#i-cup"></use></svg>' +
+        '<p>暂无餐具</p><p class="empty-sub">点上方“添加餐具”开始</p></div>';
+      return;
+    }
+    box.innerHTML = tablewareState.items.map(function (it) {
+      var thumb = it.photo
+        ? '<a class="item-thumb" href="' + esc(it.photo) + '" target="_blank" rel="noopener"><img src="' + esc(it.photo) + '" alt="餐具照片" loading="lazy"></a>'
+        : '<div class="item-thumb placeholder">' + icon('cup') + '</div>';
+      var meta = [];
+      if (it.category) meta.push('<span class="tag">' + esc(it.category) + '</span>');
+      if (it.spec) meta.push('<span>规格 ' + esc(it.spec) + '</span>');
+      if (it.location) meta.push('<span>' + icon('pin') + esc(it.location) + '</span>');
+      var lowTag = it.low ? '<span class="tag low-tag">低库存 ≤' + fmtNum(it.low_stock_threshold) + '</span>' : '';
+      return '<div class="item-card' + (it.low ? ' low' : '') + '">' +
+        '<div class="item-top">' + thumb +
+          '<div class="item-main"><div class="item-name">' + esc(it.name) + '</div>' +
+            '<div class="item-meta">' + meta.join('') + lowTag + '</div></div>' +
+          '<div class="item-qty"><span class="qty-num">' + fmtNum(it.quantity) + '</span>' +
+            '<span class="qty-unit">' + esc(it.unit) + '</span></div>' +
+        '</div>' +
+        '<div class="item-actions">' +
+          '<button class="act-in" data-tw-act="in" data-id="' + it.id + '">' + icon('up') + '入库</button>' +
+          '<button class="act-out" data-tw-act="out" data-id="' + it.id + '">' + icon('down') + '领用</button>' +
+          '<button class="act-edit" data-tw-act="edit" data-id="' + it.id + '">' + icon('edit') + '编辑</button>' +
+        '</div></div>';
+    }).join('');
+  }
+
+  function renderTablewareLogs() {
+    var box = $('twLogs');
+    if (!tablewareState.logs.length) {
+      box.innerHTML = '<div class="tw-log-empty">暂无变动记录</div>';
+      return;
+    }
+    box.innerHTML = tablewareState.logs.slice(0, 20).map(function (l) {
+      var txt, cls;
+      if (l.action === 'in') { txt = '入库 +' + fmtNum(l.quantity); cls = 'profit'; }
+      else if (l.action === 'out') { txt = '领用 -' + fmtNum(l.quantity); cls = 'loss'; }
+      else {
+        var d = (l.after || 0) - (l.before || 0);
+        txt = '盘点 ' + (d > 0 ? '+' : '') + fmtNum(d); cls = d > 0 ? 'profit' : (d < 0 ? 'loss' : '');
+      }
+      return '<div class="tw-log"><span class="tw-log-name">' + esc(l.item_name) + '</span>' +
+        '<span class="tw-log-act ' + cls + '">' + txt + '</span>' +
+        '<span class="tw-log-time">' + esc(l.created_at) + ' · ' + esc(l.operator) + '</span></div>';
+    }).join('');
+  }
+
+  function renderTwPhoto() {
+    var box = $('twPhotoBox');
+    var html = '';
+    if (tablewareState.editPhoto) {
+      html += '<div class="ph-item"><img src="' + esc(tablewareState.editPhoto) + '" alt="餐具照片">' +
+        '<button type="button" class="ph-del" id="twPhotoDel">✕</button></div>';
+    }
+    html += '<button type="button" class="ph-add" id="twPhotoAdd">' + icon('camera') +
+      '<span>' + (tablewareState.editPhoto ? '更换照片' : '拍照/选图') + '</span></button>';
+    box.innerHTML = html;
+    $('twPhotoAdd').addEventListener('click', function () { $('twPhotoInput').click(); });
+    var del = $('twPhotoDel');
+    if (del) del.addEventListener('click', function () { tablewareState.editPhoto = ''; renderTwPhoto(); });
+  }
+
+  function openTwEdit(item) {
+    tablewareState.editPhoto = (item && item.photo) || '';
+    $('twEditTitle').textContent = item ? '编辑餐具' : '添加餐具';
+    $('twEditId').value = item ? item.id : '';
+    $('tw_name').value = item ? item.name : '';
+    $('tw_category').value = item ? (item.category || '') : '';
+    $('tw_unit').value = item ? (item.unit || '个') : '个';
+    $('tw_spec').value = item ? (item.spec || '') : '';
+    $('tw_location').value = item ? (item.location || '') : '';
+    $('tw_quantity').value = item ? item.quantity : 0;
+    $('tw_threshold').value = item ? item.low_stock_threshold : 0;
+    $('tw_note').value = item ? (item.note || '') : '';
+    $('twDeleteBtn').style.display = item ? 'block' : 'none';
+    var cats = [];
+    tablewareState.items.forEach(function (x) {
+      if (x.category && cats.indexOf(x.category) < 0) cats.push(x.category);
+    });
+    $('twCatList').innerHTML = cats.map(function (c) {
+      return '<option value="' + esc(c) + '"></option>';
+    }).join('');
+    renderTwPhoto();
+    openModal('twEditModal');
+  }
+
+  function saveTwEdit() {
+    var id = $('twEditId').value;
+    var payload = {
+      name: $('tw_name').value.trim(),
+      category: $('tw_category').value.trim(),
+      unit: $('tw_unit').value.trim() || '个',
+      spec: $('tw_spec').value.trim(),
+      location: $('tw_location').value.trim(),
+      quantity: $('tw_quantity').value,
+      low_stock_threshold: $('tw_threshold').value || '0',
+      photo: tablewareState.editPhoto || '',
+      note: $('tw_note').value.trim()
+    };
+    if (!payload.name) { toast('请填写名称'); return; }
+    if (!/^\d+$/.test(String(payload.quantity).trim()) || !/^\d+$/.test(String(payload.low_stock_threshold).trim())) {
+      toast('数量、低库存阈值必须为整数'); return;
+    }
+    var req = id ? api('/api/tableware/' + id, { method: 'PUT', body: payload })
+                 : api('/api/tableware', { method: 'POST', body: payload });
+    req.then(function () {
+      closeModal('twEditModal');
+      toast(id ? '已保存' : '已添加');
+      loadTableware();
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  function deleteTw() {
+    var id = $('twEditId').value;
+    if (!id) return;
+    if (!confirm('确定删除该餐具条目？')) return;
+    api('/api/tableware/' + id, { method: 'DELETE' }).then(function () {
+      closeModal('twEditModal');
+      toast('已删除');
+      loadTableware();
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  function openTwStock(item, type) {
+    tablewareState.stockItem = item;
+    tablewareState.stockType = type;
+    $('twStockTitle').textContent = type === 'in' ? '餐具入库' : '餐具领用';
+    $('twStockTarget').innerHTML = '<div class="st-name">' + esc(item.name) + '</div>' +
+      '<div class="st-cur">当前库存：' + fmtNum(item.quantity) + ' ' + esc(item.unit) + '</div>';
+    $('tw_s_quantity').value = '';
+    $('tw_s_note').value = '';
+    $('twStockConfirm').textContent = type === 'in' ? '确认入库' : '确认领用';
+    $('twStockConfirm').className = 'btn ' + (type === 'in' ? 'btn-primary' : 'btn-danger');
+    openModal('twStockModal');
+  }
+
+  function confirmTwStock() {
+    var raw = ($('tw_s_quantity').value || '').trim();
+    if (!/^\d+$/.test(raw) || parseInt(raw, 10) <= 0) { toast('数量必须是正整数'); return; }
+    api('/api/tableware/' + tablewareState.stockItem.id + '/stock', {
+      method: 'POST',
+      body: { type: tablewareState.stockType, quantity: parseInt(raw, 10), note: $('tw_s_note').value.trim() }
+    }).then(function () {
+      closeModal('twStockModal');
+      toast(tablewareState.stockType === 'in' ? '入库成功' : '领用成功');
+      loadTableware();
+    }).catch(function (e) { toast(e.message); });
+  }
+
   /* ---------- 事件绑定 ---------- */
   function bind() {
     $('addBtn').addEventListener('click', function () { openEdit(null); });
@@ -1538,6 +2005,77 @@
         });
         loadOrders();
       });
+    });
+
+    // v5：商品照片 / 临期预警 / 盘点 / 餐具
+    $('itemPhotoInput').addEventListener('change', function () {
+      var file = this.files && this.files[0];
+      this.value = '';
+      if (!file) return;
+      compressImage(file).then(function (url) {
+        if (!url) { toast('照片读取失败，请重新选择'); return; }
+        state.itemPhoto = url;
+        renderItemPhoto();
+      });
+    });
+    $('expireBanner').addEventListener('click', function () {
+      state.expireOnly = !state.expireOnly;
+      this.classList.toggle('active', state.expireOnly);
+      renderList();
+    });
+    $('stNewBtn').addEventListener('click', openStCreate);
+    $('stScopeChips').addEventListener('click', function (e) {
+      var chip = e.target && e.target.closest ? e.target.closest('.sel-chip') : null;
+      if (!chip) return;
+      stockState.scope = chip.getAttribute('data-scope') || 'all';
+      Array.prototype.forEach.call(this.querySelectorAll('.sel-chip'), function (b) {
+        b.classList.toggle('active', b === chip);
+      });
+      $('stCatRow').style.display = stockState.scope === 'category' ? 'block' : 'none';
+    });
+    $('stCatSelect').addEventListener('change', function () { stockState.category = this.value; });
+    $('stCreateOk').addEventListener('click', submitStCreate);
+    $('stKindBar').addEventListener('click', function (e) {
+      var chip = e.target && e.target.closest ? e.target.closest('[data-stkind]') : null;
+      if (!chip) return;
+      var k = chip.getAttribute('data-stkind');
+      if (k === stockState.kind) return;
+      stockState.kind = k;
+      stockState.list = [];
+      syncStKindBar();
+      loadStocktakes();
+    });
+    $('twAddBtn').addEventListener('click', function () { openTwEdit(null); });
+    $('twStocktakeBtn').addEventListener('click', function () {
+      stockState.kind = 'tableware';
+      stockState.list = [];
+      switchTab('stocktake');
+    });
+    $('twList').addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('[data-tw-act]') : null;
+      if (!btn) return;
+      var id = parseInt(btn.getAttribute('data-id'), 10);
+      var item = tablewareState.items.find(function (x) { return x.id === id; });
+      if (!item) return;
+      var act = btn.getAttribute('data-tw-act');
+      if (act === 'edit') openTwEdit(item);
+      else openTwStock(item, act);
+    });
+    $('twSaveBtn').addEventListener('click', saveTwEdit);
+    $('twDeleteBtn').addEventListener('click', deleteTw);
+    $('twPhotoInput').addEventListener('change', function () {
+      var file = this.files && this.files[0];
+      this.value = '';
+      if (!file) return;
+      compressImage(file).then(function (url) {
+        if (!url) { toast('照片读取失败，请重新选择'); return; }
+        tablewareState.editPhoto = url;
+        renderTwPhoto();
+      });
+    });
+    $('twStockConfirm').addEventListener('click', confirmTwStock);
+    Array.prototype.forEach.call(document.querySelectorAll('[data-twqty]'), function (b) {
+      b.addEventListener('click', function () { $('tw_s_quantity').value = b.getAttribute('data-twqty'); });
     });
 
     $('addUserBtn').addEventListener('click', function () {

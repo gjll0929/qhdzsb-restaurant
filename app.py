@@ -13,7 +13,7 @@ import uuid
 import base64
 import sqlite3
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import wraps
 
 from flask import (
@@ -107,7 +107,8 @@ def load_or_create_secret():
 app.secret_key = os.environ.get("APP_SECRET_KEY") or load_or_create_secret()
 
 # 常见分类，供前端下拉框使用（也可自由输入）
-DEFAULT_CATEGORIES = ["白酒", "红酒", "啤酒", "洋酒", "饮料", "烟", "其他"]
+# v5：白酒/洋酒/啤酒合并为「酒水」，饮料改名「水饮」，新增工程/办公
+DEFAULT_CATEGORIES = ["酒水", "红酒", "水饮", "烟", "工程", "办公", "其他"]
 
 
 # ----------------------------- 数据库 -----------------------------
@@ -156,6 +157,10 @@ def init_db():
             sale_price REAL NOT NULL DEFAULT 0,     -- 售价
             location TEXT NOT NULL DEFAULT '',      -- 存放位置
             low_stock_threshold REAL NOT NULL DEFAULT 5, -- 低库存阈值
+            photo TEXT NOT NULL DEFAULT '',         -- 商品照片地址
+            production_date TEXT NOT NULL DEFAULT '', -- 生产日期 YYYY-MM-DD
+            shelf_days INTEGER NOT NULL DEFAULT 0,  -- 保质期天数（0=不管理）
+            warn_days INTEGER NOT NULL DEFAULT 0,   -- 临期提醒天数（0=默认30）
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -226,6 +231,67 @@ def init_db():
             FOREIGN KEY(order_id) REFERENCES temp_orders(id) ON DELETE CASCADE,
             FOREIGN KEY(item_id) REFERENCES items(id) ON DELETE SET NULL
         );
+
+        -- v5：库存盘点（kind=liquor 酒水 / tableware 餐具）
+        CREATE TABLE IF NOT EXISTS stocktakes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL DEFAULT 'liquor',
+            scope TEXT NOT NULL DEFAULT 'all',      -- all 全量 / category 分类
+            category TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'draft',   -- draft 进行中 / done 已完成
+            note TEXT NOT NULL DEFAULT '',
+            operator TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            finished_at TEXT,
+            profit_qty REAL NOT NULL DEFAULT 0,
+            loss_qty REAL NOT NULL DEFAULT 0,
+            profit_value REAL NOT NULL DEFAULT 0,
+            loss_value REAL NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS stocktake_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            stocktake_id INTEGER NOT NULL,
+            item_id INTEGER,
+            item_name TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT '',
+            spec TEXT NOT NULL DEFAULT '',
+            unit TEXT NOT NULL DEFAULT '瓶',
+            book_qty REAL NOT NULL DEFAULT 0,
+            actual_qty REAL NOT NULL DEFAULT 0,
+            diff REAL NOT NULL DEFAULT 0,
+            price REAL NOT NULL DEFAULT 0,
+            diff_value REAL NOT NULL DEFAULT 0,
+            counted INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(stocktake_id) REFERENCES stocktakes(id) ON DELETE CASCADE
+        );
+
+        -- v5：餐具库存（结算员/管理员管理）
+        CREATE TABLE IF NOT EXISTS tableware_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT '',
+            spec TEXT NOT NULL DEFAULT '',
+            unit TEXT NOT NULL DEFAULT '个',
+            quantity REAL NOT NULL DEFAULT 0,
+            location TEXT NOT NULL DEFAULT '',
+            low_stock_threshold REAL NOT NULL DEFAULT 0,
+            photo TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS tableware_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_id INTEGER,
+            item_name TEXT NOT NULL,
+            action TEXT NOT NULL,                   -- in / out / adjust
+            quantity REAL NOT NULL,
+            before REAL NOT NULL,
+            after REAL NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            operator TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
         """
     )
     # 旧库自动补列（升级不丢数据）—— v3 字段
@@ -259,6 +325,21 @@ def init_db():
     toi_cols = [r[1] for r in db.execute("PRAGMA table_info(temp_order_items)").fetchall()]
     if "sale_price" not in toi_cols:
         db.execute("ALTER TABLE temp_order_items ADD COLUMN sale_price REAL NOT NULL DEFAULT 0")
+    # v5 库存字段自动补列
+    item_cols = [r[1] for r in db.execute("PRAGMA table_info(items)").fetchall()]
+    for col, ddl in (
+        ("photo", "TEXT NOT NULL DEFAULT ''"),
+        ("production_date", "TEXT NOT NULL DEFAULT ''"),
+        ("shelf_days", "INTEGER NOT NULL DEFAULT 0"),
+        ("warn_days", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if col not in item_cols:
+            db.execute(f"ALTER TABLE items ADD COLUMN {col} {ddl}")
+    # v5 分类合并迁移（幂等）：白酒/洋酒/啤酒 → 酒水；饮料 → 水饮
+    db.execute("UPDATE items SET category = '酒水' WHERE category IN ('白酒','洋酒','啤酒')")
+    db.execute("UPDATE items SET category = '水饮' WHERE category = '饮料'")
+    db.execute("UPDATE temp_order_items SET category = '酒水' WHERE category IN ('白酒','洋酒','啤酒')")
+    db.execute("UPDATE temp_order_items SET category = '水饮' WHERE category = '饮料'")
     # 常用查询索引
     db.execute("CREATE INDEX IF NOT EXISTS idx_toi_order ON temp_order_items(order_id)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_tx_id_desc ON transactions(id DESC)")
@@ -266,6 +347,8 @@ def init_db():
     db.execute("CREATE INDEX IF NOT EXISTS idx_tdr_tx ON transaction_delete_requests(transaction_id)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_to_status_date ON temp_orders(status, bill_date)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_sl_order ON settlement_logs(order_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_sti_stocktake ON stocktake_items(stocktake_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_twlog_item ON tableware_logs(item_id)")
     # 历史已结算旧单据保持 settled 状态（前端显示为「已完成」），不重复扣库、数据不变
     # 默认管理员账号：admin / admin123（首次登录后请修改密码）
     row = db.execute("SELECT COUNT(*) FROM users").fetchone()
@@ -347,6 +430,18 @@ def review_required(f):
             return jsonify({"ok": False, "error": "未登录"}), 401
         if session.get("role") not in ("admin", "keeper"):
             return jsonify({"ok": False, "error": "仅管理员或库管员可审核结算"}), 403
+        return f(*args, **kwargs)
+    return decorated
+
+
+def cashier_admin_required(f):
+    """餐具库存与餐具盘点：管理员或结算员。"""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if "user_id" not in session:
+            return jsonify({"ok": False, "error": "未登录"}), 401
+        if session.get("role") not in ("admin", "cashier"):
+            return jsonify({"ok": False, "error": "仅管理员或结算员可管理餐具"}), 403
         return f(*args, **kwargs)
     return decorated
 
@@ -433,31 +528,71 @@ def api_change_password():
 
 
 # ----------------------------- 库存 API -----------------------------
+def item_expire_date(prod, shelf_days):
+    """到期日 = 生产日期 + 保质期天数；未设置返回空串。"""
+    prod = (prod or "").strip()
+    try:
+        days = int(shelf_days or 0)
+    except (ValueError, TypeError):
+        days = 0
+    if not prod or days <= 0:
+        return ""
+    try:
+        start = datetime.strptime(prod, "%Y-%m-%d")
+    except ValueError:
+        return ""
+    return (start + timedelta(days=days)).strftime("%Y-%m-%d")
+
+
 def row_to_item(r):
     d = dict(r)
     d["low"] = d["quantity"] <= d["low_stock_threshold"]
     d["stock_value"] = round(d["quantity"] * d["purchase_price"], 2)
+    d["photo"] = d.get("photo") or ""
+    d["production_date"] = d.get("production_date") or ""
+    d["shelf_days"] = int(d.get("shelf_days") or 0)
+    d["warn_days"] = int(d.get("warn_days") or 0)
+    exp = item_expire_date(d["production_date"], d["shelf_days"])
+    d["expire_date"] = exp
+    d["days_left"] = None
+    d["expired"] = False
+    d["near_expire"] = False
+    if exp:
+        left = (datetime.strptime(exp, "%Y-%m-%d").date() - datetime.now().date()).days
+        d["days_left"] = left
+        limit = d["warn_days"] if d["warn_days"] > 0 else 30
+        d["expired"] = left < 0
+        d["near_expire"] = left < 0 or left <= limit
     return d
 
 
 def compute_stats(db):
-    items = db.execute("SELECT * FROM items").fetchall()
+    rows = db.execute("SELECT * FROM items").fetchall()
+    items = [row_to_item(r) for r in rows]
     total_qty = 0.0
     stock_value = 0.0
     low_count = 0
+    expire_count = 0
+    expired_count = 0
     categories = {}
-    for r in items:
-        q = r["quantity"]
+    for it in items:
+        q = it["quantity"]
         total_qty += q
-        stock_value += q * r["purchase_price"]
-        if q <= r["low_stock_threshold"]:
+        stock_value += q * it["purchase_price"]
+        if it["low"]:
             low_count += 1
-        categories[r["category"]] = categories.get(r["category"], 0) + 1
+        if it["near_expire"]:
+            expire_count += 1
+        if it["expired"]:
+            expired_count += 1
+        categories[it["category"]] = categories.get(it["category"], 0) + 1
     return {
         "total_sku": len(items),
         "total_qty": round(total_qty, 2),
         "stock_value": round(stock_value, 2),
         "low_count": low_count,
+        "expire_count": expire_count,
+        "expired_count": expired_count,
         "category_count": len(categories),
         "categories": categories,
     }
@@ -529,7 +664,26 @@ def validate_item_data(data, partial=False):
             if v < 0:
                 raise ValueError(f"{label}不能为负数")
             fields[k] = v
+    # v5 保质期字段
+    if not partial or "production_date" in data:
+        pdate = str(data.get("production_date") or "").strip()[:10]
+        if pdate:
+            try:
+                datetime.strptime(pdate, "%Y-%m-%d")
+            except ValueError:
+                raise ValueError("生产日期格式应为 YYYY-MM-DD")
+        fields["production_date"] = pdate
+    for k, label in (("shelf_days", "保质期天数"), ("warn_days", "临期提醒天数")):
+        if not partial or k in data:
+            fields[k] = parse_int_qty(data.get(k, 0), label, minimum=0)
     return fields
+
+
+def parse_optional_photo(raw, prefix="item"):
+    """商品照片：空值=清除；dataURL=保存；已有 /uploads/ 路径=保留。"""
+    if raw in (None, ""):
+        return ""
+    return save_image(raw, prefix)
 
 
 @app.post("/api/items")
@@ -538,16 +692,19 @@ def api_create_item():
     data = request.get_json(silent=True) or {}
     try:
         f = validate_item_data(data)
+        photo = parse_optional_photo(data.get("photo"), "item")
     except ValueError as e:
         return jsonify({"ok": False, "error": str(e)}), 400
     db = get_db()
     ts = now()
     cur = db.execute(
         """INSERT INTO items
-           (name, category, spec, unit, quantity, purchase_price, sale_price, location, low_stock_threshold, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           (name, category, spec, unit, quantity, purchase_price, sale_price, location, low_stock_threshold,
+            photo, production_date, shelf_days, warn_days, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (f["name"], f["category"], f["spec"], f["unit"], f["quantity"],
-         f["purchase_price"], f["sale_price"], f["location"], f["low_stock_threshold"], ts, ts),
+         f["purchase_price"], f["sale_price"], f["location"], f["low_stock_threshold"],
+         photo, f["production_date"], f["shelf_days"], f["warn_days"], ts, ts),
     )
     db.commit()
     row = db.execute("SELECT * FROM items WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -555,7 +712,7 @@ def api_create_item():
 
 
 @app.put("/api/items/<int:item_id>")
-@admin_required
+@staff_required
 def api_update_item(item_id):
     data = request.get_json(silent=True) or {}
     try:
@@ -566,14 +723,21 @@ def api_update_item(item_id):
     row = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
     if not row:
         return jsonify({"ok": False, "error": "条目不存在"}), 404
+    if "photo" in data:
+        try:
+            f["photo"] = parse_optional_photo(data.get("photo"), "item")
+        except ValueError as e:
+            return jsonify({"ok": False, "error": str(e)}), 400
     merged = dict(row)
     merged.update(f)
     db.execute(
         """UPDATE items SET name=?, category=?, spec=?, unit=?, quantity=?, purchase_price=?,
-           sale_price=?, location=?, low_stock_threshold=?, updated_at=? WHERE id=?""",
+           sale_price=?, location=?, low_stock_threshold=?, photo=?, production_date=?,
+           shelf_days=?, warn_days=?, updated_at=? WHERE id=?""",
         (merged["name"], merged["category"], merged["spec"], merged["unit"], merged["quantity"],
          merged["purchase_price"], merged["sale_price"], merged["location"],
-         merged["low_stock_threshold"], now(), item_id),
+         merged["low_stock_threshold"], merged.get("photo") or "", merged.get("production_date") or "",
+         int(merged.get("shelf_days") or 0), int(merged.get("warn_days") or 0), now(), item_id),
     )
     db.commit()
     row = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
@@ -1489,6 +1653,439 @@ def api_delete_temp_order(order_id):
     db.execute("DELETE FROM temp_orders WHERE id = ?", (order_id,))
     db.commit()
     return jsonify({"ok": True})
+
+
+# ----------------------------- v5：库存盘点（酒水 / 餐具） -----------------------------
+def stocktake_role_allowed(kind):
+    role = session.get("role")
+    if kind == "tableware":
+        return role in ("admin", "cashier")
+    return role in ("admin", "keeper")
+
+
+def stocktake_to_dict(row, db, with_items=True):
+    d = dict(row)
+    for k in ("profit_qty", "loss_qty", "profit_value", "loss_value"):
+        d[k] = round(float(d.get(k) or 0), 2)
+    d["kind_label"] = "餐具" if d.get("kind") == "tableware" else "酒水"
+    if with_items:
+        rows = db.execute(
+            "SELECT * FROM stocktake_items WHERE stocktake_id = ? ORDER BY id", (row["id"],)
+        ).fetchall()
+        items = []
+        for r in rows:
+            it = dict(r)
+            for k in ("book_qty", "actual_qty", "diff", "price", "diff_value"):
+                it[k] = round(float(it.get(k) or 0), 2)
+            it["counted"] = bool(it.get("counted"))
+            items.append(it)
+        d["items"] = items
+        d["item_count"] = len(items)
+        d["counted_count"] = sum(1 for x in items if x["counted"])
+        d["profit_qty"] = round(sum(x["diff"] for x in items if x["diff"] > 0), 2)
+        d["loss_qty"] = round(-sum(x["diff"] for x in items if x["diff"] < 0), 2)
+        d["profit_value"] = round(sum(x["diff_value"] for x in items if x["diff"] > 0), 2)
+        d["loss_value"] = round(-sum(x["diff_value"] for x in items if x["diff"] < 0), 2)
+    return d
+
+
+def _apply_stocktake_actuals(db, st, data):
+    """把提交的实盘数量写入盘点明细（不修改库存）。"""
+    raw = data.get("items")
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list):
+        raise ValueError("盘点数据格式错误")
+    rows = db.execute("SELECT * FROM stocktake_items WHERE stocktake_id = ?", (st["id"],)).fetchall()
+    detail = {r["id"]: r for r in rows}
+    for it in raw:
+        if not isinstance(it, dict):
+            raise ValueError("盘点数据格式错误")
+        try:
+            rid = int(it.get("id"))
+        except (ValueError, TypeError):
+            raise ValueError("盘点数据格式错误")
+        if rid not in detail:
+            continue
+        r = detail[rid]
+        try:
+            actual = parse_int_qty(it.get("actual_qty", r["actual_qty"]), "实盘数量", minimum=0)
+        except ValueError as e:
+            raise ValueError(f"{r['item_name']}：{e}")
+        diff = round(actual - r["book_qty"], 2)
+        price = float(r["price"] or 0)
+        db.execute(
+            "UPDATE stocktake_items SET actual_qty=?, diff=?, diff_value=?, counted=1 WHERE id=?",
+            (actual, diff, round(diff * price, 2), rid),
+        )
+
+
+@app.get("/api/stocktakes")
+@login_required
+def api_list_stocktakes():
+    kind = (request.args.get("kind") or "liquor").strip()
+    if kind not in ("liquor", "tableware"):
+        return jsonify({"ok": False, "error": "盘点类型错误"}), 400
+    if not stocktake_role_allowed(kind):
+        return jsonify({"ok": False, "error": "无权访问该类盘点"}), 403
+    db = get_db()
+    rows = db.execute(
+        "SELECT * FROM stocktakes WHERE kind = ? ORDER BY (status='draft') DESC, id DESC", (kind,)
+    ).fetchall()
+    return jsonify({"ok": True, "stocktakes": [stocktake_to_dict(r, db) for r in rows]})
+
+
+@app.post("/api/stocktakes")
+@login_required
+def api_create_stocktake():
+    data = request.get_json(silent=True) or {}
+    kind = str(data.get("kind") or "liquor").strip()
+    if kind not in ("liquor", "tableware"):
+        return jsonify({"ok": False, "error": "盘点类型错误"}), 400
+    if not stocktake_role_allowed(kind):
+        return jsonify({"ok": False, "error": "无权创建该类盘点"}), 403
+    scope = str(data.get("scope") or "all").strip()
+    if scope not in ("all", "category"):
+        return jsonify({"ok": False, "error": "盘点范围错误"}), 400
+    category = str(data.get("category") or "").strip()
+    note = str(data.get("note") or "").strip()[:200]
+    if scope == "category" and not category:
+        return jsonify({"ok": False, "error": "请选择盘点分类"}), 400
+    db = get_db()
+    table = "items" if kind == "liquor" else "tableware_items"
+    sql = f"SELECT * FROM {table}"
+    params = []
+    if scope == "category":
+        sql += " WHERE category = ?"
+        params.append(category)
+    sql += " ORDER BY category, name"
+    rows = db.execute(sql, params).fetchall()
+    if not rows:
+        return jsonify({"ok": False, "error": "该范围内没有可盘点的条目"}), 400
+    ts = now()
+    cur = db.execute(
+        """INSERT INTO stocktakes (kind, scope, category, status, note, operator, created_at)
+           VALUES (?, ?, ?, 'draft', ?, ?, ?)""",
+        (kind, scope, category, note, session.get("username"), ts),
+    )
+    sid = cur.lastrowid
+    for r in rows:
+        price = float(r["purchase_price"]) if kind == "liquor" else 0
+        db.execute(
+            """INSERT INTO stocktake_items
+               (stocktake_id, item_id, item_name, category, spec, unit, book_qty, actual_qty, diff, price, diff_value, counted)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0)""",
+            (sid, r["id"], r["name"], r["category"], r["spec"], r["unit"], r["quantity"], r["quantity"], price),
+        )
+    db.commit()
+    row = db.execute("SELECT * FROM stocktakes WHERE id = ?", (sid,)).fetchone()
+    return jsonify({"ok": True, "stocktake": stocktake_to_dict(row, db)})
+
+
+@app.get("/api/stocktakes/<int:sid>")
+@login_required
+def api_get_stocktake(sid):
+    db = get_db()
+    st = db.execute("SELECT * FROM stocktakes WHERE id = ?", (sid,)).fetchone()
+    if not st:
+        return jsonify({"ok": False, "error": "盘点单不存在"}), 404
+    if not stocktake_role_allowed(st["kind"]):
+        return jsonify({"ok": False, "error": "无权查看该类盘点"}), 403
+    return jsonify({"ok": True, "stocktake": stocktake_to_dict(st, db)})
+
+
+@app.put("/api/stocktakes/<int:sid>")
+@login_required
+def api_save_stocktake(sid):
+    """保存盘点草稿（仅记录实盘数，不调整库存）。"""
+    db = get_db()
+    st = db.execute("SELECT * FROM stocktakes WHERE id = ?", (sid,)).fetchone()
+    if not st:
+        return jsonify({"ok": False, "error": "盘点单不存在"}), 404
+    if not stocktake_role_allowed(st["kind"]):
+        return jsonify({"ok": False, "error": "无权操作该类盘点"}), 403
+    if st["status"] != "draft":
+        return jsonify({"ok": False, "error": "该盘点单已完成，不可修改"}), 400
+    data = request.get_json(silent=True) or {}
+    try:
+        _apply_stocktake_actuals(db, st, data)
+    except ValueError as e:
+        db.rollback()
+        return jsonify({"ok": False, "error": str(e)}), 400
+    note = str(data.get("note") if "note" in data else st["note"]).strip()[:200]
+    db.execute("UPDATE stocktakes SET note=? WHERE id=?", (note, sid))
+    db.commit()
+    row = db.execute("SELECT * FROM stocktakes WHERE id = ?", (sid,)).fetchone()
+    return jsonify({"ok": True, "stocktake": stocktake_to_dict(row, db)})
+
+
+@app.post("/api/stocktakes/<int:sid>/confirm")
+@login_required
+def api_confirm_stocktake(sid):
+    """完成盘点：按实盘数调整库存，盘盈盘亏写入流水/日志，单据永久留痕。"""
+    db = get_db()
+    st = db.execute("SELECT * FROM stocktakes WHERE id = ?", (sid,)).fetchone()
+    if not st:
+        return jsonify({"ok": False, "error": "盘点单不存在"}), 404
+    if not stocktake_role_allowed(st["kind"]):
+        return jsonify({"ok": False, "error": "无权操作该类盘点"}), 403
+    if st["status"] != "draft":
+        return jsonify({"ok": False, "error": "该盘点单已完成，不可重复提交"}), 400
+    data = request.get_json(silent=True) or {}
+    try:
+        _apply_stocktake_actuals(db, st, data)
+    except ValueError as e:
+        db.rollback()
+        return jsonify({"ok": False, "error": str(e)}), 400
+    rows = db.execute("SELECT * FROM stocktake_items WHERE stocktake_id = ? ORDER BY id", (sid,)).fetchall()
+    if not any(r["counted"] for r in rows):
+        db.rollback()
+        return jsonify({"ok": False, "error": "请至少录入一项实盘数量"}), 400
+    note = str(data.get("note") if "note" in data else st["note"]).strip()[:200]
+    ts = now()
+    profit_qty = loss_qty = profit_value = loss_value = 0.0
+    for r in rows:
+        if not r["counted"]:
+            continue
+        diff = float(r["diff"] or 0)
+        if abs(diff) < 1e-9:
+            continue
+        price = float(r["price"] or 0)
+        dv = round(abs(diff) * price, 2)
+        if diff > 0:
+            profit_qty += diff
+            profit_value += dv
+        else:
+            loss_qty += -diff
+            loss_value += dv
+        label = "盘盈" if diff > 0 else "盘亏"
+        if st["kind"] == "liquor":
+            cur = db.execute("SELECT quantity FROM items WHERE id = ?", (r["item_id"],)).fetchone()
+            if not cur:
+                continue
+            before = cur["quantity"]
+            after = max(0, round(before + diff, 2))
+            db.execute("UPDATE items SET quantity=?, updated_at=? WHERE id=?", (after, ts, r["item_id"]))
+            db.execute(
+                """INSERT INTO transactions (item_id, item_name, type, quantity, before, after, note, operator, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (r["item_id"], r["item_name"], "in" if diff > 0 else "out", abs(diff), before, after,
+                 f"库存盘点{label}-盘点单#{sid}" + (f"-{note}" if note else ""), session.get("username"), ts),
+            )
+        else:
+            cur = db.execute("SELECT quantity FROM tableware_items WHERE id = ?", (r["item_id"],)).fetchone()
+            if not cur:
+                continue
+            before = cur["quantity"]
+            after = max(0, round(before + diff, 2))
+            db.execute("UPDATE tableware_items SET quantity=?, updated_at=? WHERE id=?", (after, ts, r["item_id"]))
+            db.execute(
+                """INSERT INTO tableware_logs (item_id, item_name, action, quantity, before, after, note, operator, created_at)
+                   VALUES (?, ?, 'adjust', ?, ?, ?, ?, ?, ?)""",
+                (r["item_id"], r["item_name"], abs(diff), before, after,
+                 f"盘点{label}-盘点单#{sid}", session.get("username"), ts),
+            )
+    db.execute(
+        """UPDATE stocktakes SET status='done', note=?, finished_at=?, profit_qty=?, loss_qty=?,
+               profit_value=?, loss_value=? WHERE id=?""",
+        (note, ts, round(profit_qty, 2), round(loss_qty, 2), round(profit_value, 2), round(loss_value, 2), sid),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM stocktakes WHERE id = ?", (sid,)).fetchone()
+    return jsonify({"ok": True, "stocktake": stocktake_to_dict(row, db)})
+
+
+@app.get("/api/stocktakes/<int:sid>/export")
+@login_required
+def api_export_stocktake(sid):
+    db = get_db()
+    st = db.execute("SELECT * FROM stocktakes WHERE id = ?", (sid,)).fetchone()
+    if not st:
+        return jsonify({"ok": False, "error": "盘点单不存在"}), 404
+    if not stocktake_role_allowed(st["kind"]):
+        return jsonify({"ok": False, "error": "无权导出该类盘点"}), 403
+    d = stocktake_to_dict(st, db)
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["盘点单号", "类型", "范围", "分类", "状态", "盘点人", "创建时间", "完成时间", "备注"])
+    w.writerow([d["id"], d["kind_label"], "全量" if d["scope"] == "all" else "按分类", d["category"],
+                "已完成" if d["status"] == "done" else "进行中", d["operator"], d["created_at"],
+                d["finished_at"] or "", d["note"]])
+    w.writerow([])
+    w.writerow(["名称", "分类", "规格", "单位", "账面数", "实盘数", "盈亏数量", "单价", "盈亏金额", "是否已盘"])
+    for it in d["items"]:
+        w.writerow([it["item_name"], it["category"], it["spec"], it["unit"], it["book_qty"],
+                    it["actual_qty"], it["diff"], it["price"], it["diff_value"], "是" if it["counted"] else "否"])
+    w.writerow([])
+    w.writerow(["盘盈数量", d["profit_qty"], "盘盈金额", d["profit_value"],
+                "盘亏数量", d["loss_qty"], "盘亏金额", d["loss_value"]])
+    data = "\ufeff" + out.getvalue()
+    return Response(
+        data, mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="stocktake-{sid}.csv"'},
+    )
+
+
+@app.delete("/api/stocktakes/<int:sid>")
+@admin_required
+def api_delete_stocktake(sid):
+    db = get_db()
+    st = db.execute("SELECT * FROM stocktakes WHERE id = ?", (sid,)).fetchone()
+    if not st:
+        return jsonify({"ok": False, "error": "盘点单不存在"}), 404
+    if st["status"] != "draft":
+        return jsonify({"ok": False, "error": "已完成盘点单不可删除"}), 400
+    db.execute("DELETE FROM stocktake_items WHERE stocktake_id = ?", (sid,))
+    db.execute("DELETE FROM stocktakes WHERE id = ?", (sid,))
+    db.commit()
+    return jsonify({"ok": True})
+
+
+# ----------------------------- v5：餐具库存（结算员 / 管理员） -----------------------------
+def row_to_tableware(r):
+    d = dict(r)
+    thr = float(d.get("low_stock_threshold") or 0)
+    d["low_stock_threshold"] = thr
+    d["low"] = thr > 0 and d["quantity"] <= thr
+    d["photo"] = d.get("photo") or ""
+    return d
+
+
+def validate_tableware_data(data, partial=False):
+    fields = {}
+    for k, default in (("name", ""), ("category", ""), ("spec", ""), ("location", ""), ("note", "")):
+        if not partial or k in data:
+            v = str(data.get(k, default) or "").strip()
+            if k == "name" and not v:
+                raise ValueError("餐具名称不能为空")
+            fields[k] = v[:120] if k == "name" else v[:80]
+    if not partial or "unit" in data:
+        fields["unit"] = (str(data.get("unit", "个") or "").strip() or "个")[:10]
+    for k, label in (("quantity", "数量"), ("low_stock_threshold", "低库存阈值")):
+        if not partial or k in data:
+            fields[k] = parse_int_qty(data.get(k, 0), label, minimum=0)
+    return fields
+
+
+@app.get("/api/tableware")
+@cashier_admin_required
+def api_list_tableware():
+    db = get_db()
+    rows = db.execute("SELECT * FROM tableware_items ORDER BY category, name").fetchall()
+    items = [row_to_tableware(r) for r in rows]
+    stats = {
+        "total_sku": len(items),
+        "total_qty": round(sum(it["quantity"] for it in items), 2),
+        "low_count": sum(1 for it in items if it["low"]),
+    }
+    return jsonify({"ok": True, "items": items, "stats": stats})
+
+
+@app.post("/api/tableware")
+@cashier_admin_required
+def api_create_tableware():
+    data = request.get_json(silent=True) or {}
+    try:
+        f = validate_tableware_data(data)
+        photo = parse_optional_photo(data.get("photo"), "tw")
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    db = get_db()
+    ts = now()
+    cur = db.execute(
+        """INSERT INTO tableware_items (name, category, spec, unit, quantity, location, low_stock_threshold, photo, note, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (f["name"], f["category"], f["spec"], f["unit"], f["quantity"], f["location"],
+         f["low_stock_threshold"], photo, f["note"], ts, ts),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM tableware_items WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return jsonify({"ok": True, "item": row_to_tableware(row)})
+
+
+@app.put("/api/tableware/<int:item_id>")
+@cashier_admin_required
+def api_update_tableware(item_id):
+    data = request.get_json(silent=True) or {}
+    try:
+        f = validate_tableware_data(data, partial=True)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    db = get_db()
+    row = db.execute("SELECT * FROM tableware_items WHERE id = ?", (item_id,)).fetchone()
+    if not row:
+        return jsonify({"ok": False, "error": "餐具条目不存在"}), 404
+    if "photo" in data:
+        try:
+            f["photo"] = parse_optional_photo(data.get("photo"), "tw")
+        except ValueError as e:
+            return jsonify({"ok": False, "error": str(e)}), 400
+    merged = dict(row)
+    merged.update(f)
+    db.execute(
+        """UPDATE tableware_items SET name=?, category=?, spec=?, unit=?, quantity=?, location=?,
+           low_stock_threshold=?, photo=?, note=?, updated_at=? WHERE id=?""",
+        (merged["name"], merged["category"], merged["spec"], merged["unit"], merged["quantity"],
+         merged["location"], merged["low_stock_threshold"], merged.get("photo") or "",
+         merged.get("note") or "", now(), item_id),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM tableware_items WHERE id = ?", (item_id,)).fetchone()
+    return jsonify({"ok": True, "item": row_to_tableware(row)})
+
+
+@app.delete("/api/tableware/<int:item_id>")
+@cashier_admin_required
+def api_delete_tableware(item_id):
+    db = get_db()
+    row = db.execute("SELECT * FROM tableware_items WHERE id = ?", (item_id,)).fetchone()
+    if not row:
+        return jsonify({"ok": False, "error": "餐具条目不存在"}), 404
+    db.execute("DELETE FROM tableware_items WHERE id = ?", (item_id,))
+    db.commit()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/tableware/<int:item_id>/stock")
+@cashier_admin_required
+def api_tableware_stock(item_id):
+    """餐具入库 / 领用出库。"""
+    data = request.get_json(silent=True) or {}
+    kind = str(data.get("type") or "").strip()
+    if kind not in ("in", "out"):
+        return jsonify({"ok": False, "error": "类型必须是 in 或 out"}), 400
+    try:
+        qty = parse_int_qty(data.get("quantity"), "数量", minimum=1)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    note = str(data.get("note") or "").strip()[:120]
+    db = get_db()
+    row = db.execute("SELECT * FROM tableware_items WHERE id = ?", (item_id,)).fetchone()
+    if not row:
+        return jsonify({"ok": False, "error": "餐具条目不存在"}), 404
+    before = row["quantity"]
+    after = before + qty if kind == "in" else before - qty
+    if after < 0:
+        return jsonify({"ok": False, "error": f"领用数量超过现有库存（现有 {before:g}）"}), 400
+    ts = now()
+    db.execute("UPDATE tableware_items SET quantity=?, updated_at=? WHERE id=?", (after, ts, item_id))
+    db.execute(
+        """INSERT INTO tableware_logs (item_id, item_name, action, quantity, before, after, note, operator, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (item_id, row["name"], kind, qty, before, after, note, session.get("username"), ts),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM tableware_items WHERE id = ?", (item_id,)).fetchone()
+    return jsonify({"ok": True, "item": row_to_tableware(row)})
+
+
+@app.get("/api/tableware/logs")
+@cashier_admin_required
+def api_tableware_logs():
+    db = get_db()
+    limit = min(int(request.args.get("limit", 50)), 200)
+    rows = db.execute("SELECT * FROM tableware_logs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    return jsonify({"ok": True, "logs": [dict(r) for r in rows]})
 
 
 # ----------------------------- 图片留痕访问 -----------------------------
