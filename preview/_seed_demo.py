@@ -42,6 +42,8 @@ for it in call("GET", "/api/items")["items"]:
 for u in call("GET", "/api/users")["users"]:
     if u["username"] in ("cashier_demo", "keeper_demo"):
         call("DELETE", f"/api/users/{u['id']}")
+for rec in call("GET", "/api/overtime?month=" + date.today().strftime("%Y-%m"))["records"]:
+    call("DELETE", f"/api/overtime/{rec['id']}")
 
 call("POST", "/api/users", {"username": "keeper_demo", "password": "keeper123", "role": "keeper"})
 call("POST", "/api/users", {"username": "cashier_demo", "password": "cashier123", "role": "cashier"})
@@ -99,6 +101,14 @@ o4 = call("POST", "/api/temp-orders", {
               {"item_id": items["演示-青岛啤酒"], "out_qty": 12}],
 })["order"]
 
+# 5) 本周另一天已完成（用于周汇总演示）
+WEEK_START = (date.today() - timedelta(days=date.today().weekday())).strftime("%Y-%m-%d")
+o5 = call("POST", "/api/temp-orders", {
+    "bill_date": WEEK_START, "room_name": "青龙", "meal_unit": "市财政局", "note": "演示-已完成(周内)",
+    "signature": PNG,
+    "items": [{"item_id": items["演示-飞天茅台"], "out_qty": 2}],
+})["order"]
+
 # 切换结算员提交 2/3/4
 call("POST", "/api/login", {"username": "cashier_demo", "password": "cashier123"})
 
@@ -117,14 +127,28 @@ def submit(oid, returns, std, hc, others, billing):
 submit(o2["id"], {0: 0, 1: 2, 2: 2}, 120, 10, [{"name": "服务费", "amount": 100}], "挂账")
 submit(o3["id"], {0: 1, 1: 1}, 150, 8, [{"name": "茶位费", "amount": 40}], "内部")
 submit(o4["id"], {0: 0, 1: 10}, 100, 12, [], "内部")
+submit(o5["id"], {0: 1}, 100, 8, [{"name": "服务费", "amount": 50}], "挂账")
 
 # 库管员：驳回 3、通过 4
 call("POST", "/api/login", {"username": "keeper_demo", "password": "keeper123"})
 call("POST", f"/api/temp-orders/{o3['id']}/review", {"action": "reject", "note": "软中华退回数量与实物不符，请核对"})
 call("POST", f"/api/temp-orders/{o4['id']}/review", {"action": "approve", "note": "实物核对无误"})
+call("POST", f"/api/temp-orders/{o5['id']}/review", {"action": "approve", "note": "实物核对无误"})
 
 # 餐具演示数据（结算员）
 call("POST", "/api/login", {"username": "cashier_demo", "password": "cashier123"})
+
+# 加班演示数据（结算员，当月）
+for person, d_off, otype, hrs, rate, note in [
+    ("王师傅", 0, "工作日", 2, 35, "接待晚宴加班"),
+    ("李师傅", 0, "工作日", 1.5, 30, "后厨保障"),
+    ("王师傅", 1, "休息日", 4, 35, "周末宴会保障"),
+    ("张师傅", 2, "法定节假日", 3, 30, "节日值班"),
+]:
+    call("POST", "/api/overtime", {
+        "person_name": person, "work_date": (date.today() - timedelta(days=d_off)).strftime("%Y-%m-%d"),
+        "ot_type": otype, "hours": hrs, "base_rate": rate, "note": note,
+    })
 tw = {}
 for name, cat, spec, unit, qty, loc, thr, color in [
     ("演示-骨碟", "瓷器", "10寸", "个", 86, "餐具柜A", 40, (235, 235, 240)),

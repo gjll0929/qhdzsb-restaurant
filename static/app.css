@@ -650,3 +650,53 @@ textarea.field-input:focus { background: #fff; box-shadow: 0 0 0 3px rgba(0, 122
   .nav-6 .nav-item { flex: 0 0 116px; }
   .expire-banner { max-width: 828px; margin-left: auto; margin-right: auto; }
 }
+
+/* ===== v6：加班计算 / 日周月汇总 ===== */
+.nav-7 .nav-item { font-size: 10.5px; gap: 2px; }
+.nav-7 .nav-ico { width: 22px; height: 22px; }
+.rep-label { color: var(--text); font-weight: 600; }
+#reportPeriodBar { margin-bottom: 10px; }
+.ot-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.ot-stat {
+  background: var(--card); border-radius: 14px; padding: 11px 6px 10px; text-align: center;
+  box-shadow: var(--shadow-sm); min-width: 0;
+}
+.ot-stat span { display: block; font-size: 12px; color: var(--text-3); white-space: nowrap; }
+.ot-stat b {
+  display: block; margin-top: 4px; font-size: 20px; font-weight: 700; color: var(--text);
+  font-variant-numeric: tabular-nums; line-height: 1.2; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.ot-stat b small { font-size: 11.5px; font-weight: 500; color: var(--text-3); margin-left: 2px; }
+.ot-stat.money b { color: var(--primary); font-size: 18px; }
+@media (max-width: 374px) {
+  .ot-stat b { font-size: 17px; }
+  .ot-stat.money b { font-size: 15px; }
+  .ot-stat span { font-size: 11px; }
+}
+.ot-badge {
+  display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 7px;
+  margin-left: 6px; vertical-align: 1px; white-space: nowrap;
+}
+.ot-badge.workday { background: var(--primary-tint); color: var(--primary); }
+.ot-badge.weekend { background: var(--orange-tint); color: var(--warn-text); }
+.ot-badge.holiday { background: var(--danger-tint); color: var(--danger); }
+.ot-amount {
+  flex: 0 0 auto; font-size: 21px; font-weight: 700; color: var(--primary);
+  font-variant-numeric: tabular-nums; letter-spacing: -.3px; white-space: nowrap;
+}
+.ot-card .order-meta b { color: var(--text); font-weight: 600; }
+.ot-actions { display: flex; gap: 8px; margin-top: 10px; }
+.ot-actions button {
+  flex: 1; height: 36px; border: none; border-radius: 10px; cursor: pointer;
+  font-size: 14px; font-weight: 600;
+}
+.ot-actions button:active { transform: scale(.97); opacity: .8; }
+.ot-actions .ot-edit { background: var(--fill); color: var(--text-2); }
+.ot-actions .ot-del { background: var(--danger-tint); color: var(--danger); }
+.ot-preview {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 14px; padding: 12px 14px; border-radius: 12px; background: var(--primary-tint);
+  font-size: 13.5px; color: var(--text-2); font-weight: 500;
+}
+.ot-preview b { font-size: 22px; color: var(--primary); font-weight: 700; font-variant-numeric: tabular-nums; }

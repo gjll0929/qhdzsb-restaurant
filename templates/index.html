@@ -82,6 +82,7 @@
   <nav class="bottom-nav nav-6">
     <button class="nav-item active" data-tab="stock"><svg class="nav-ico"><use href="#i-stock"></use></svg><span>库存</span></button>
     <button class="nav-item" data-tab="orders"><svg class="nav-ico"><use href="#i-orders"></use></svg><span>出库单</span></button>
+    <button class="nav-item" data-tab="overtime"><svg class="nav-ico"><use href="#i-clock"></use></svg><span>加班</span></button>
     <button class="nav-item" data-tab="stocktake"><svg class="nav-ico"><use href="#i-clipboard"></use></svg><span>盘点</span></button>
     <button class="nav-item" data-tab="tableware"><svg class="nav-ico"><use href="#i-cup"></use></svg><span>餐具</span></button>
     <button class="nav-item" data-tab="records"><svg class="nav-ico"><use href="#i-records"></use></svg><span>记录</span></button>
@@ -167,7 +168,7 @@
     <div class="panel-head">
       <h2 class="page-title">临时出库单</h2>
       <div class="panel-actions">
-        <button class="btn btn-ghost btn-sm" id="reportBtn" style="display:none">月报汇总</button>
+        <button class="btn btn-ghost btn-sm" id="reportBtn" style="display:none" title="餐饮结算单 日 / 周 / 月汇总">汇总</button>
         <button class="btn btn-primary btn-sm" id="newOrderBtn" style="display:none"><svg class="ico"><use href="#i-plus"></use></svg>新建单据</button>
       </div>
     </div>
@@ -184,6 +185,71 @@
       <button type="button" class="btn btn-ghost btn-sm" id="orderFilterClear">清除</button>
     </div>
     <div class="order-list" id="orderList"></div>
+  </div>
+
+  <!-- 加班计算页（结算员 / 管理员） -->
+  <div class="page-panel" id="overtimePanel" style="display:none">
+    <div class="panel-head">
+      <h2 class="page-title">加班计算</h2>
+      <div class="panel-actions">
+        <button class="btn btn-ghost btn-sm" id="otExportBtn">导出 CSV</button>
+        <button class="btn btn-primary btn-sm" id="otAddBtn"><svg class="ico"><use href="#i-plus"></use></svg>新增加班</button>
+      </div>
+    </div>
+    <div class="report-toolbar">
+      <input type="month" id="otMonth" class="field-input" title="按月份筛选">
+      <input id="otKeyword" class="field-input" placeholder="搜索姓名 / 备注" autocomplete="off">
+    </div>
+    <div class="ot-stats" id="otStats"></div>
+    <div id="otPersonBox"></div>
+    <div class="order-list" id="otList" style="margin-top:12px"></div>
+  </div>
+
+  <!-- 加班登记弹窗 -->
+  <div class="modal" id="otModal">
+    <div class="modal-mask" data-close="otModal"></div>
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2 id="otModalTitle">新增加班</h2>
+        <button class="modal-close" data-close="otModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="ot_id">
+        <div class="form-row-2">
+          <div><label>姓名 <b>*</b></label><input id="ot_person" class="field-input" list="otPersonList" placeholder="加班人员姓名" maxlength="30"></div>
+          <div><label>加班日期 <b>*</b></label><input id="ot_date" type="date" class="field-input"></div>
+        </div>
+        <datalist id="otPersonList"></datalist>
+        <div class="form-row">
+          <label>加班类型 <b>*</b></label>
+          <div class="chip-select" id="otTypeChips">
+            <button type="button" class="sel-chip active" data-ottype="工作日">工作日 ×1.5</button>
+            <button type="button" class="sel-chip" data-ottype="休息日">休息日 ×2</button>
+            <button type="button" class="sel-chip" data-ottype="法定节假日">法定节假日 ×3</button>
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div><label>加班时长（小时）<b>*</b></label><input id="ot_hours" type="number" step="0.5" min="0.5" max="24" inputmode="decimal" class="field-input" placeholder="如 2"></div>
+          <div><label>倍率</label><input id="ot_multiplier" type="number" step="0.1" min="0.1" max="10" inputmode="decimal" class="field-input" value="1.5"></div>
+        </div>
+        <div class="quick-qty" id="otQuickHours">
+          <button type="button" data-othours="1">1h</button>
+          <button type="button" data-othours="2">2h</button>
+          <button type="button" data-othours="3">3h</button>
+          <button type="button" data-othours="4">4h</button>
+          <button type="button" data-othours="8">8h</button>
+        </div>
+        <div class="form-row" style="margin-top:12px"><label>小时工资基数（元/小时）<b>*</b></label><input id="ot_rate" type="number" step="0.01" min="0" inputmode="decimal" class="field-input" placeholder="如 30"></div>
+        <div class="form-row"><label>备注</label><input id="ot_note" class="field-input" placeholder="可选，如 接待加班" maxlength="120"></div>
+        <div class="ot-preview"><span>加班费 = 时长 × 基数 × 倍率</span><b id="otPreview">¥0.00</b></div>
+        <p class="settle-tip">标准倍率：工作日 1.5 倍、休息日 2 倍、法定节假日 3 倍，可按单位规定手动修改倍率。</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="otModal">取消</button>
+        <button class="btn btn-primary" id="otSaveBtn">保存</button>
+      </div>
+    </div>
   </div>
 
   <!-- 单据详情弹窗 -->
@@ -320,18 +386,23 @@
     </div>
   </div>
 
-  <!-- 结算单月报（管理员） -->
+  <!-- 餐饮结算单 日 / 周 / 月 汇总（结算员 / 管理员） -->
   <div class="modal" id="reportModal">
     <div class="modal-mask" data-close="reportModal"></div>
     <div class="modal-sheet modal-sheet-wide">
       <div class="modal-head">
         <span class="modal-grabber"></span>
-        <h2>结算单月报</h2>
+        <h2>结算单汇总</h2>
         <button class="modal-close" data-close="reportModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
       </div>
       <div class="modal-body">
+        <div class="order-filter segmented" id="reportPeriodBar">
+          <button class="cat-chip" data-period="day">日汇总</button>
+          <button class="cat-chip" data-period="week">周汇总</button>
+          <button class="cat-chip" data-period="month">月汇总</button>
+        </div>
         <div class="report-toolbar">
-          <input type="month" id="reportMonth" class="field-input">
+          <input type="date" id="reportDate" class="field-input" title="选择日期：周汇总按该日期所在周（周一至周日），月汇总按该日期所在月">
           <a class="btn btn-ghost btn-sm" id="reportExport" href="#" download>导出 CSV</a>
         </div>
         <div id="reportBody"><div class="loading">加载中…</div></div>
@@ -535,7 +606,7 @@
     <div class="settings-section">
       <button class="btn btn-ghost btn-block" id="logoutBtn">退出登录</button>
     </div>
-    <p class="version-note">酒水库存系统 v5 · 局域网协同版</p>
+    <p class="version-note">酒水库存系统 v6 · 局域网协同版</p>
   </div>
 
   <!-- 提示 -->

@@ -292,6 +292,22 @@ def init_db():
             operator TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
+
+        -- v6：加班登记与计算（结算员/管理员）
+        CREATE TABLE IF NOT EXISTS overtime_records (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            person_name TEXT NOT NULL,
+            work_date TEXT NOT NULL,                 -- 加班日期 YYYY-MM-DD
+            ot_type TEXT NOT NULL DEFAULT '工作日',   -- 工作日 / 休息日 / 法定节假日
+            hours REAL NOT NULL DEFAULT 0,           -- 加班时长（小时）
+            base_rate REAL NOT NULL DEFAULT 0,       -- 小时工资基数（元/小时）
+            multiplier REAL NOT NULL DEFAULT 1.5,    -- 倍率
+            amount REAL NOT NULL DEFAULT 0,          -- 加班费 = 时长 × 基数 × 倍率
+            note TEXT NOT NULL DEFAULT '',
+            operator TEXT NOT NULL DEFAULT '',       -- 登记人
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
         """
     )
     # 旧库自动补列（升级不丢数据）—— v3 字段
@@ -349,6 +365,7 @@ def init_db():
     db.execute("CREATE INDEX IF NOT EXISTS idx_sl_order ON settlement_logs(order_id)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_sti_stocktake ON stocktake_items(stocktake_id)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_twlog_item ON tableware_logs(item_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_ot_date ON overtime_records(work_date)")
     # 历史已结算旧单据保持 settled 状态（前端显示为「已完成」），不重复扣库、数据不变
     # 默认管理员账号：admin / admin123（首次登录后请修改密码）
     row = db.execute("SELECT COUNT(*) FROM users").fetchone()
@@ -1637,6 +1654,370 @@ def api_monthly_report_export():
     return Response(
         data, mimetype="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="settlement-report-{month}.csv"'},
+    )
+
+
+# ----------------------------- 餐饮结算单 日 / 周 / 月 汇总（结算员 / 管理员） -----------------------------
+DATE_STR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+WEEK_CN = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+
+
+def _parse_date_str(raw, label="日期"):
+    s = str(raw or "").strip()
+    if not DATE_STR_RE.match(s):
+        raise ValueError(f"{label}格式应为 YYYY-MM-DD")
+    try:
+        return datetime.strptime(s, "%Y-%m-%d").date()
+    except ValueError:
+        raise ValueError(f"{label}不是有效日期")
+
+
+def _period_range(period, anchor):
+    d = _parse_date_str(anchor, "日期")
+    if period == "day":
+        start = end = d
+    elif period == "week":
+        start = d - timedelta(days=d.weekday())       # 周一为一周开始
+        end = start + timedelta(days=6)
+    else:                                              # month
+        start = d.replace(day=1)
+        end = (start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    return start, end
+
+
+def _settlement_summary(db, period, anchor):
+    start, end = _period_range(period, anchor)
+    start_s, end_s = start.isoformat(), end.isoformat()
+    if period == "day":
+        label = f"{start_s}（{WEEK_CN[start.weekday()]}）"
+    elif period == "week":
+        label = f"{start_s} ~ {end_s}"
+    else:
+        label = f"{start.year}年{start.month}月"
+    rows = db.execute(
+        "SELECT * FROM temp_orders WHERE bill_date >= ? AND bill_date <= ? ORDER BY bill_date, id",
+        (start_s, end_s),
+    ).fetchall()
+    counts = {"open": 0, "pending": 0, "rejected": 0, "settled": 0}
+    summary = {"order_count": 0, "wine_fee": 0.0, "meal_fee": 0.0, "other_fee": 0.0,
+               "total_fee": 0.0, "total_used": 0.0, "headcount": 0}
+    by_room, by_unit, by_billing, by_item, daily = {}, {}, {}, {}, {}
+    orders = []
+
+    def bump(bucket, key, o):
+        b = bucket.setdefault(key, {"key": key, "order_count": 0, "wine_fee": 0.0, "meal_fee": 0.0,
+                                    "other_fee": 0.0, "total_fee": 0.0, "total_used": 0.0})
+        b["order_count"] += 1
+        b["wine_fee"] = round(b["wine_fee"] + o["wine_fee"], 2)
+        b["meal_fee"] = round(b["meal_fee"] + o["meal_fee"], 2)
+        b["other_fee"] = round(b["other_fee"] + o["other_fee"], 2)
+        b["total_fee"] = round(b["total_fee"] + o["total_fee"], 2)
+        b["total_used"] = round(b["total_used"] + o["total_used"], 2)
+
+    for row in rows:
+        st = row["status"]
+        if st in counts:
+            counts[st] += 1
+        if st != "settled":
+            continue
+        o = order_to_dict(row, db)
+        summary["order_count"] += 1
+        summary["wine_fee"] = round(summary["wine_fee"] + o["wine_fee"], 2)
+        summary["meal_fee"] = round(summary["meal_fee"] + o["meal_fee"], 2)
+        summary["other_fee"] = round(summary["other_fee"] + o["other_fee"], 2)
+        summary["total_fee"] = round(summary["total_fee"] + o["total_fee"], 2)
+        summary["total_used"] = round(summary["total_used"] + o["total_used"], 2)
+        summary["headcount"] += o["headcount"]
+        bump(by_room, o["room_name"] or "未填写", o)
+        bump(by_unit, o["meal_unit"] or "未填写", o)
+        bump(by_billing, o["billing_type"] or "未填写", o)
+        wd = WEEK_CN[datetime.strptime(o["bill_date"], "%Y-%m-%d").weekday()]
+        d = daily.setdefault(o["bill_date"], {"key": o["bill_date"], "weekday": wd, "order_count": 0,
+                                              "wine_fee": 0.0, "meal_fee": 0.0, "other_fee": 0.0,
+                                              "total_fee": 0.0, "total_used": 0.0})
+        d["order_count"] += 1
+        d["wine_fee"] = round(d["wine_fee"] + o["wine_fee"], 2)
+        d["meal_fee"] = round(d["meal_fee"] + o["meal_fee"], 2)
+        d["other_fee"] = round(d["other_fee"] + o["other_fee"], 2)
+        d["total_fee"] = round(d["total_fee"] + o["total_fee"], 2)
+        d["total_used"] = round(d["total_used"] + o["total_used"], 2)
+        for it in o["items"]:
+            used = float(it.get("used_qty") or 0)
+            if used <= 0:
+                continue
+            key = it["item_name"]
+            b = by_item.setdefault(key, {"key": key, "category": it.get("category") or "",
+                                         "unit": it.get("unit") or "", "qty": 0.0, "amount": 0.0})
+            b["qty"] = round(b["qty"] + used, 2)
+            b["amount"] = round(b["amount"] + used * float(it.get("sale_price") or 0), 2)
+        orders.append({
+            "id": o["id"], "bill_date": o["bill_date"], "room_name": o["room_name"],
+            "meal_unit": o["meal_unit"], "settle_no": o["settle_no"],
+            "billing_type": o["billing_type"], "wine_fee": o["wine_fee"],
+            "meal_fee": o["meal_fee"], "other_fee": o["other_fee"], "total_fee": o["total_fee"],
+            "total_used": o["total_used"], "headcount": o["headcount"],
+            "cashier_name": o["cashier_name"], "reviewed_by": o["reviewed_by"],
+            "settled_at": o["settled_at"],
+        })
+
+    def as_list(bucket, sort_key="total_fee"):
+        return sorted(bucket.values(), key=lambda x: (-x[sort_key], str(x["key"])))
+
+    return {
+        "period": period,
+        "anchor_date": anchor,
+        "start_date": start_s,
+        "end_date": end_s,
+        "label": label,
+        "summary": dict(summary, open_count=counts["open"], pending_count=counts["pending"],
+                        rejected_count=counts["rejected"], completed_count=counts["settled"]),
+        "by_room": as_list(by_room),
+        "by_meal_unit": as_list(by_unit),
+        "by_billing_type": as_list(by_billing),
+        "by_item": sorted(by_item.values(), key=lambda x: (-x["amount"], x["key"])),
+        "daily": sorted(daily.values(), key=lambda x: x["key"]),
+        "orders": orders,
+    }
+
+
+def _settlement_report_params():
+    period = (request.args.get("period") or "day").strip()
+    if period not in ("day", "week", "month"):
+        raise ValueError("period 只能是 day / week / month")
+    anchor = (request.args.get("date") or datetime.now().strftime("%Y-%m-%d")).strip()
+    _parse_date_str(anchor, "日期")
+    return period, anchor
+
+
+@app.get("/api/reports/settlements")
+@settle_required
+def api_settlement_report():
+    try:
+        period, anchor = _settlement_report_params()
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    return jsonify({"ok": True, "report": _settlement_summary(get_db(), period, anchor)})
+
+
+@app.get("/api/reports/settlements/export")
+@settle_required
+def api_settlement_report_export():
+    try:
+        period, anchor = _settlement_report_params()
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    start, end = _period_range(period, anchor)
+    db = get_db()
+    rows = db.execute(
+        "SELECT * FROM temp_orders WHERE bill_date >= ? AND bill_date <= ? AND status = 'settled' ORDER BY bill_date, id",
+        (start.isoformat(), end.isoformat()),
+    ).fetchall()
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["日期", "结算单号", "厅房", "用餐单位", "结算类型", "酒水", "单位", "出库数", "退回数",
+                "实用量", "售价", "酒水金额", "餐标(元/人)", "用餐人数", "餐费", "其他费用",
+                "总费用", "结算员", "审核人", "审核时间"])
+    for row in rows:
+        o = order_to_dict(row, db)
+        other_txt = "；".join(f"{x.get('name', '')} ¥{x.get('amount', 0):g}" for x in o["other_fees"])
+        for it in o["items"]:
+            used = float(it.get("used_qty") or 0)
+            price = float(it.get("sale_price") or 0)
+            w.writerow([o["bill_date"], o["settle_no"], o["room_name"], o["meal_unit"],
+                        o["billing_type"], it["item_name"], it.get("unit") or "",
+                        it["out_qty"], it["return_qty"], used, price, round(used * price, 2),
+                        o["meal_standard"], o["headcount"], o["meal_fee"], other_txt,
+                        o["total_fee"], o["cashier_name"], o["reviewed_by"], o["settled_at"] or ""])
+    data = "\ufeff" + out.getvalue()
+    fname = f"settlement-{period}-{start.isoformat()}_{end.isoformat()}.csv"
+    return Response(
+        data, mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+# ----------------------------- 加班计算（结算员 / 管理员） -----------------------------
+OT_TYPES = {"工作日": 1.5, "休息日": 2.0, "法定节假日": 3.0}
+
+
+def overtime_to_dict(row):
+    d = dict(row)
+    for k in ("hours", "base_rate", "multiplier", "amount"):
+        d[k] = round(float(d.get(k) or 0), 2)
+    return d
+
+
+def validate_overtime(data, partial=False):
+    f = {}
+    if not partial or "person_name" in data:
+        name = str(data.get("person_name") or "").strip()
+        if not name:
+            raise ValueError("请填写加班人员姓名")
+        f["person_name"] = name[:30]
+    if not partial or "work_date" in data:
+        f["work_date"] = _parse_date_str(data.get("work_date"), "加班日期").isoformat()
+    if not partial or "ot_type" in data:
+        t = str(data.get("ot_type") or "").strip() or "工作日"
+        if t not in OT_TYPES:
+            raise ValueError("加班类型只能是 工作日 / 休息日 / 法定节假日")
+        f["ot_type"] = t
+    if not partial or "hours" in data:
+        try:
+            h = float(data.get("hours"))
+        except (TypeError, ValueError):
+            raise ValueError("加班时长必须是数字")
+        if h <= 0 or h > 24:
+            raise ValueError("加班时长应在 0～24 小时之间")
+        f["hours"] = round(h, 2)
+    if not partial or "base_rate" in data:
+        try:
+            r = float(data.get("base_rate"))
+        except (TypeError, ValueError):
+            raise ValueError("小时工资基数必须是数字")
+        if r < 0 or r > 100000:
+            raise ValueError("小时工资基数不正确")
+        f["base_rate"] = round(r, 2)
+    if not partial or "multiplier" in data:
+        raw = data.get("multiplier")
+        if raw in (None, ""):
+            t = f.get("ot_type") or str(data.get("ot_type") or "工作日")
+            mt = OT_TYPES.get(t, 1.5)
+        else:
+            try:
+                mt = float(raw)
+            except (TypeError, ValueError):
+                raise ValueError("倍率必须是数字")
+            if mt <= 0 or mt > 10:
+                raise ValueError("倍率应在 0～10 之间")
+        f["multiplier"] = round(mt, 2)
+    if not partial or "note" in data:
+        f["note"] = str(data.get("note") or "").strip()[:120]
+    return f
+
+
+def _overtime_rows(db, month, keyword=""):
+    sql = "SELECT * FROM overtime_records WHERE work_date LIKE ?"
+    params = [month + "%"]
+    if keyword:
+        sql += " AND (person_name LIKE ? OR note LIKE ?)"
+        like = "%" + keyword + "%"
+        params += [like, like]
+    sql += " ORDER BY work_date DESC, id DESC"
+    return db.execute(sql, params).fetchall()
+
+
+def _overtime_summary(records):
+    total_hours = round(sum(r["hours"] for r in records), 2)
+    total_amount = round(sum(r["amount"] for r in records), 2)
+    by_person = {}
+    for r in records:
+        b = by_person.setdefault(r["person_name"], {"key": r["person_name"], "count": 0, "hours": 0.0, "amount": 0.0})
+        b["count"] += 1
+        b["hours"] = round(b["hours"] + r["hours"], 2)
+        b["amount"] = round(b["amount"] + r["amount"], 2)
+    return {
+        "count": len(records),
+        "total_hours": total_hours,
+        "total_amount": total_amount,
+        "by_person": sorted(by_person.values(), key=lambda x: (-x["amount"], x["key"])),
+    }
+
+
+@app.get("/api/overtime")
+@settle_required
+def api_list_overtime():
+    month = (request.args.get("month") or datetime.now().strftime("%Y-%m")).strip()
+    if not MONTH_RE.match(month):
+        return jsonify({"ok": False, "error": "月份格式应为 YYYY-MM"}), 400
+    keyword = (request.args.get("keyword") or "").strip()
+    db = get_db()
+    records = [overtime_to_dict(r) for r in _overtime_rows(db, month, keyword)]
+    return jsonify({"ok": True, "month": month, "records": records, "summary": _overtime_summary(records)})
+
+
+@app.post("/api/overtime")
+@settle_required
+def api_create_overtime():
+    data = request.get_json(silent=True) or {}
+    try:
+        f = validate_overtime(data)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    amount = round(f["hours"] * f["base_rate"] * f["multiplier"], 2)
+    ts = now()
+    db = get_db()
+    cur = db.execute(
+        """INSERT INTO overtime_records (person_name, work_date, ot_type, hours, base_rate, multiplier,
+                                        amount, note, operator, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (f["person_name"], f["work_date"], f["ot_type"], f["hours"], f["base_rate"],
+         f["multiplier"], amount, f["note"], session.get("username", ""), ts, ts),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM overtime_records WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return jsonify({"ok": True, "record": overtime_to_dict(row)})
+
+
+@app.put("/api/overtime/<int:rid>")
+@settle_required
+def api_update_overtime(rid):
+    data = request.get_json(silent=True) or {}
+    db = get_db()
+    row = db.execute("SELECT * FROM overtime_records WHERE id = ?", (rid,)).fetchone()
+    if not row:
+        return jsonify({"ok": False, "error": "加班记录不存在"}), 404
+    try:
+        f = validate_overtime(data, partial=True)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    merged = dict(row)
+    merged.update(f)
+    # 仅改类型未传倍率时，自动按类型重算标准倍率
+    if f.get("ot_type") and "multiplier" not in f and f["ot_type"] != row["ot_type"]:
+        merged["multiplier"] = OT_TYPES[f["ot_type"]]
+    merged["amount"] = round(float(merged["hours"]) * float(merged["base_rate"]) * float(merged["multiplier"]), 2)
+    db.execute(
+        """UPDATE overtime_records SET person_name=?, work_date=?, ot_type=?, hours=?, base_rate=?,
+           multiplier=?, amount=?, note=?, updated_at=? WHERE id=?""",
+        (merged["person_name"], merged["work_date"], merged["ot_type"], round(float(merged["hours"]), 2),
+         round(float(merged["base_rate"]), 2), round(float(merged["multiplier"]), 2),
+         merged["amount"], merged.get("note") or "", now(), rid),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM overtime_records WHERE id = ?", (rid,)).fetchone()
+    return jsonify({"ok": True, "record": overtime_to_dict(row)})
+
+
+@app.delete("/api/overtime/<int:rid>")
+@settle_required
+def api_delete_overtime(rid):
+    db = get_db()
+    row = db.execute("SELECT id FROM overtime_records WHERE id = ?", (rid,)).fetchone()
+    if not row:
+        return jsonify({"ok": False, "error": "加班记录不存在"}), 404
+    db.execute("DELETE FROM overtime_records WHERE id = ?", (rid,))
+    db.commit()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/overtime/export")
+@settle_required
+def api_overtime_export():
+    month = (request.args.get("month") or datetime.now().strftime("%Y-%m")).strip()
+    if not MONTH_RE.match(month):
+        return jsonify({"ok": False, "error": "月份格式应为 YYYY-MM"}), 400
+    keyword = (request.args.get("keyword") or "").strip()
+    records = [overtime_to_dict(r) for r in _overtime_rows(get_db(), month, keyword)]
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["日期", "姓名", "加班类型", "倍率", "时长(小时)", "小时基数(元)", "加班费(元)", "备注", "登记人", "登记时间"])
+    for r in records:
+        w.writerow([r["work_date"], r["person_name"], r["ot_type"], r["multiplier"], r["hours"],
+                    r["base_rate"], r["amount"], r["note"], r["operator"], r["created_at"]])
+    data = "\ufeff" + out.getvalue()
+    return Response(
+        data, mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="overtime-{month}.csv"'},
     )
 
 

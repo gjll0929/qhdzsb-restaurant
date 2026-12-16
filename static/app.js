@@ -75,19 +75,21 @@
     $('userRole').textContent = ROLE_TEXT[ROLE] || ROLE;
     $('stockToolbar').style.display = CAN_MANAGE ? 'flex' : 'none';
     $('newOrderBtn').style.display = CAN_MANAGE ? 'inline-flex' : 'none';
-    $('reportBtn').style.display = IS_ADMIN ? 'inline-flex' : 'none';
+    $('reportBtn').style.display = CAN_SETTLE ? 'inline-flex' : 'none';
     $('clearRecordsBtn').style.display = IS_ADMIN ? 'inline-flex' : 'none';
     // 各角色可见的底部入口
     var allowed = {
-      admin: ['stock', 'orders', 'stocktake', 'tableware', 'records', 'settings'],
+      admin: ['stock', 'orders', 'overtime', 'stocktake', 'tableware', 'records', 'settings'],
       keeper: ['stock', 'orders', 'stocktake', 'records', 'settings'],
-      cashier: ['orders', 'tableware', 'stocktake', 'settings'],
+      cashier: ['orders', 'overtime', 'tableware', 'stocktake', 'settings'],
       viewer: ['stock', 'orders', 'records', 'settings']
     }[ROLE] || ['stock', 'orders', 'records', 'settings'];
     Array.prototype.forEach.call(document.querySelectorAll('.nav-item'), function (n) {
       var t = n.getAttribute('data-tab');
       n.style.display = allowed.indexOf(t) >= 0 ? '' : 'none';
     });
+    var nav = document.querySelector('.bottom-nav');
+    if (nav) nav.classList.toggle('nav-7', allowed.length >= 7);
     if (IS_ADMIN) $('stKindBar').style.display = 'flex';
   }
 
@@ -529,11 +531,13 @@
     $('listWrap').style.display = showStock ? 'block' : 'none';
     $('stockToolbar').style.display = (showStock && CAN_MANAGE) ? 'flex' : 'none';
     $('ordersPanel').style.display = tab === 'orders' ? 'block' : 'none';
+    $('overtimePanel').style.display = tab === 'overtime' ? 'block' : 'none';
     $('stocktakePanel').style.display = tab === 'stocktake' ? 'block' : 'none';
     $('tablewarePanel').style.display = tab === 'tableware' ? 'block' : 'none';
     $('recordsPanel').style.display = tab === 'records' ? 'block' : 'none';
     $('settingsPanel').style.display = tab === 'settings' ? 'block' : 'none';
     if (tab === 'orders') { if (orderState.orders.length) renderOrders(); loadOrders(); }
+    if (tab === 'overtime') { $('otMonth').value = otState.month; loadOvertime(); }
     if (tab === 'stocktake') {
       if (IS_CASHIER) stockState.kind = 'tableware';
       else if (!IS_ADMIN) stockState.kind = 'liquor';
@@ -1416,23 +1420,32 @@
       }).catch(function (e) { toast(e.message); });
   }
 
-  /* ---------- 结算单月报（管理员） ---------- */
+  /* ---------- 餐饮结算单 日 / 周 / 月 汇总（结算员 / 管理员） ---------- */
+  var reportState = { period: 'day', anchor: '' };
+
+  function syncReportUI() {
+    Array.prototype.forEach.call($('reportPeriodBar').querySelectorAll('[data-period]'), function (b) {
+      b.classList.toggle('active', b.getAttribute('data-period') === reportState.period);
+    });
+  }
+
   function openReport() {
-    if (!IS_ADMIN) return;
-    var d = new Date();
-    var cur = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
-    if (!$('reportMonth').value) $('reportMonth').value = cur;
-    loadReport($('reportMonth').value);
+    if (!CAN_SETTLE) return;
+    if (!$('reportDate').value) $('reportDate').value = reportState.anchor || todayStr();
+    reportState.anchor = $('reportDate').value || todayStr();
+    syncReportUI();
+    loadReport();
     openModal('reportModal');
   }
 
-  function loadReport(month) {
+  function loadReport() {
     var box = $('reportBody');
+    var q = 'period=' + encodeURIComponent(reportState.period) + '&date=' + encodeURIComponent(reportState.anchor);
+    $('reportExport').href = '/api/reports/settlements/export?' + q;
     box.innerHTML = '<div class="loading">加载中…</div>';
-    $('reportExport').href = '/api/reports/monthly/export?month=' + encodeURIComponent(month);
-    api('/api/reports/monthly?month=' + encodeURIComponent(month)).then(function (res) {
+    api('/api/reports/settlements?' + q).then(function (res) {
       renderReport(res.report);
-    }).catch(function (e) { box.innerHTML = '<div class="empty-state">' + esc(e.message) + '</div>'; });
+    }).catch(function (e) { box.innerHTML = '<div class="empty-state"><p>' + esc(e.message) + '</p></div>'; });
   }
 
   function reportTable(title, cols, rows) {
@@ -1450,6 +1463,7 @@
   function renderReport(r) {
     var box = $('reportBody');
     var s = r.summary || {};
+    var periodName = { day: '日汇总', week: '周汇总', month: '月汇总' }[r.period] || '';
     var html = '<div class="report-cards">' +
       '<div class="report-card"><b>' + (s.completed_count || 0) + '</b><span>已完成单</span></div>' +
       '<div class="report-card"><b>¥' + fmtMoney(s.wine_fee) + '</b><span>酒水费用</span></div>' +
@@ -1457,9 +1471,11 @@
       '<div class="report-card"><b>¥' + fmtMoney(s.other_fee) + '</b><span>其他费用</span></div>' +
       '<div class="report-card total"><b>¥' + fmtMoney(s.total_fee) + '</b><span>总费用</span></div>' +
       '</div>' +
-      '<div class="report-sub">' + esc(r.month) + ' · 待结算 ' + (s.open_count || 0) + ' · 待审核 ' + (s.pending_count || 0) + ' · 已驳回 ' + (s.rejected_count || 0) + '</div>';
+      '<div class="report-sub"><b class="rep-label">' + esc(periodName) + ' · ' + esc(r.label || '') + '</b><br>待结算 ' +
+      (s.open_count || 0) + ' · 待审核 ' + (s.pending_count || 0) + ' · 已驳回 ' + (s.rejected_count || 0) +
+      (s.headcount ? ' · 用餐人数 ' + s.headcount : '') + '</div>';
     if (!(r.orders || []).length) {
-      html += '<div class="empty-state"><p>本月暂无已完成结算单</p></div>';
+      html += '<div class="empty-state"><p>该时段暂无已完成结算单</p></div>';
       box.innerHTML = html;
       return;
     }
@@ -1471,13 +1487,137 @@
       (r.by_billing_type || []).map(function (x) { return [esc(x.key), x.order_count, fmtMoney(x.total_fee)]; }));
     html += reportTable('酒水使用汇总', ['酒水', '分类', '实用量', '金额(¥)'],
       (r.by_item || []).map(function (x) { return [esc(x.key), esc(x.category || '—'), fmtNum(x.qty) + (x.unit ? ' ' + esc(x.unit) : ''), fmtMoney(x.amount)]; }));
-    html += reportTable('每日汇总', ['日期', '单数', '实用量', '总费用(¥)'],
-      (r.daily || []).map(function (x) { return [esc(x.key), x.order_count, fmtNum(x.total_used), fmtMoney(x.total_fee)]; }));
-    html += reportTable('已完成单据', ['日期', '厅房', '用餐单位', '类型', '总费用(¥)'],
+    if (r.period !== 'day') {
+      html += reportTable('每日汇总', ['日期', '单数', '实用量', '总费用(¥)'],
+        (r.daily || []).map(function (x) { return [esc(x.key) + ' ' + esc(x.weekday || ''), x.order_count, fmtNum(x.total_used), fmtMoney(x.total_fee)]; }));
+    }
+    html += reportTable(r.period === 'day' ? '当日已完成单据' : '已完成单据', ['日期', '厅房', '用餐单位', '类型', '总费用(¥)'],
       (r.orders || []).map(function (o) {
         return [esc(o.bill_date) + '<div class="rep-sub">' + esc(o.settle_no || '') + '</div>', esc(o.room_name), esc(o.meal_unit || '—'), esc(o.billing_type || '—'), fmtMoney(o.total_fee)];
       }));
     box.innerHTML = html;
+  }
+
+  /* ================= v6：加班计算（结算员 / 管理员） ================= */
+  var OT_TYPES = { '工作日': 1.5, '休息日': 2, '法定节假日': 3 };
+  var OT_TYPE_CLASS = { '工作日': 'workday', '休息日': 'weekend', '法定节假日': 'holiday' };
+  var otState = { month: todayStr().slice(0, 7), keyword: '', records: [], editId: null, editType: '工作日', timer: null };
+
+  function weekdayCN(dateStr) {
+    var p = String(dateStr || '').split('-');
+    if (p.length !== 3) return '';
+    var d = new Date(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10));
+    return ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()] || '';
+  }
+
+  function loadOvertime() {
+    var m = $('otMonth') && $('otMonth').value;
+    if (m) otState.month = m;
+    var q = 'month=' + encodeURIComponent(otState.month) + '&keyword=' + encodeURIComponent(otState.keyword || '');
+    api('/api/overtime?' + q).then(renderOvertime).catch(function (e) {
+      $('otList').innerHTML = '<div class="empty-state"><p>' + esc(e.message) + '</p></div>';
+    });
+  }
+
+  function renderOvertime(res) {
+    var s = res.summary || {};
+    otState.records = res.records || [];
+    $('otStats').innerHTML =
+      '<div class="ot-stat"><span>加班人次</span><b>' + (s.count || 0) + '</b></div>' +
+      '<div class="ot-stat"><span>总时长</span><b>' + fmtNum(s.total_hours || 0) + '<small>小时</small></b></div>' +
+      '<div class="ot-stat money"><span>加班费合计</span><b>¥' + fmtMoney(s.total_amount || 0) + '</b></div>';
+    var dlist = $('otPersonList');
+    if (dlist) dlist.innerHTML = (s.by_person || []).map(function (p) { return '<option value="' + esc(p.key) + '"></option>'; }).join('');
+    $('otPersonBox').innerHTML = (s.by_person || []).length
+      ? '<div class="report-sec"><h3>按人汇总</h3><table class="detail-table report-table"><thead><tr>' +
+        '<th>姓名</th><th>人次</th><th>时长(小时)</th><th>加班费(¥)</th></tr></thead><tbody>' +
+        s.by_person.map(function (p) {
+          return '<tr><td class="name">' + esc(p.key) + '</td><td>' + p.count + '</td><td>' + fmtNum(p.hours) + '</td><td>' + fmtMoney(p.amount) + '</td></tr>';
+        }).join('') + '</tbody></table></div>' : '';
+    var box = $('otList');
+    if (!otState.records.length) {
+      box.innerHTML = '<div class="empty-state"><svg class="empty-icon"><use href="#i-clock"></use></svg>' +
+        '<p>本月暂无加班记录</p><p class="empty-sub">点右上角“新增加班”开始登记</p></div>';
+      return;
+    }
+    box.innerHTML = otState.records.map(function (r) {
+      var cls = OT_TYPE_CLASS[r.ot_type] || 'workday';
+      return '<div class="order-card ot-card" data-ot-id="' + r.id + '">' +
+        '<div class="order-top"><div><div class="order-room">' + esc(r.person_name) +
+        '<span class="ot-badge ' + cls + '">' + esc(r.ot_type) + ' ×' + fmtNum(r.multiplier) + '</span></div>' +
+        '<div class="order-date">' + esc(r.work_date) + '（' + weekdayCN(r.work_date) + '）' +
+        (r.operator ? ' · 登记人 ' + esc(r.operator) : '') + '</div></div>' +
+        '<div class="ot-amount">¥' + fmtMoney(r.amount) + '</div></div>' +
+        '<div class="order-meta"><span>时长 <b>' + fmtNum(r.hours) + '</b> 小时</span>' +
+        '<span>基数 <b>¥' + fmtMoney(r.base_rate) + '</b>/小时</span>' +
+        '<span>倍率 <b>×' + fmtNum(r.multiplier) + '</b></span></div>' +
+        (r.note ? '<div class="order-note">' + esc(r.note) + '</div>' : '') +
+        '<div class="ot-actions"><button type="button" class="ot-edit" data-ot-edit="' + r.id + '">编辑</button>' +
+        '<button type="button" class="ot-del" data-ot-del="' + r.id + '">删除</button></div>' +
+        '</div>';
+    }).join('');
+  }
+
+  function otPreview() {
+    var h = parseFloat($('ot_hours').value || '0') || 0;
+    var r = parseFloat($('ot_rate').value || '0') || 0;
+    var m = parseFloat($('ot_multiplier').value || '0') || 0;
+    $('otPreview').textContent = '¥' + fmtMoney(h * r * m);
+  }
+
+  function syncOtType() {
+    Array.prototype.forEach.call($('otTypeChips').querySelectorAll('[data-ottype]'), function (b) {
+      b.classList.toggle('active', b.getAttribute('data-ottype') === otState.editType);
+    });
+  }
+
+  function openOtEdit(rec) {
+    otState.editId = rec ? rec.id : null;
+    $('otModalTitle').textContent = rec ? '编辑加班' : '新增加班';
+    $('ot_id').value = rec ? rec.id : '';
+    $('ot_person').value = rec ? rec.person_name : '';
+    $('ot_date').value = rec ? rec.work_date : todayStr();
+    otState.editType = rec ? rec.ot_type : '工作日';
+    syncOtType();
+    $('ot_multiplier').value = rec ? rec.multiplier : OT_TYPES[otState.editType];
+    $('ot_hours').value = rec ? rec.hours : '';
+    $('ot_rate').value = rec ? rec.base_rate : (localStorage.getItem('ot_last_rate') || '');
+    $('ot_note').value = rec ? (rec.note || '') : '';
+    otPreview();
+    openModal('otModal');
+  }
+
+  function saveOt() {
+    var payload = {
+      person_name: $('ot_person').value.trim(),
+      work_date: $('ot_date').value,
+      ot_type: otState.editType,
+      hours: $('ot_hours').value,
+      base_rate: $('ot_rate').value,
+      multiplier: $('ot_multiplier').value,
+      note: $('ot_note').value.trim()
+    };
+    if (!payload.person_name) { toast('请填写姓名'); return; }
+    if (!payload.work_date) { toast('请选择加班日期'); return; }
+    if (!payload.hours || Number(payload.hours) <= 0) { toast('请填写加班时长'); return; }
+    if (!payload.base_rate || Number(payload.base_rate) <= 0) { toast('请填写小时工资基数'); return; }
+    var id = $('ot_id').value;
+    var req = id ? api('/api/overtime/' + id, { method: 'PUT', body: payload })
+                 : api('/api/overtime', { method: 'POST', body: payload });
+    req.then(function () {
+      try { localStorage.setItem('ot_last_rate', String(payload.base_rate)); } catch (e) {}
+      closeModal('otModal');
+      toast(id ? '已保存' : '已登记加班');
+      loadOvertime();
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  function deleteOt(id) {
+    if (!confirm('确定删除这条加班记录？')) return;
+    api('/api/overtime/' + id, { method: 'DELETE' }).then(function () {
+      toast('已删除');
+      loadOvertime();
+    }).catch(function (e) { toast(e.message); });
   }
 
   /* ================= v5：库存盘点（酒水 / 餐具） ================= */
@@ -2002,10 +2142,62 @@
       loadOrders();
     });
 
-    // 月报汇总
+    // 结算单 日 / 周 / 月 汇总
     $('reportBtn').addEventListener('click', openReport);
-    $('reportMonth').addEventListener('change', function () {
-      if (this.value) loadReport(this.value);
+    $('reportDate').addEventListener('change', function () {
+      if (!this.value) return;
+      reportState.anchor = this.value;
+      loadReport();
+    });
+    $('reportPeriodBar').addEventListener('click', function (e) {
+      var chip = e.target && e.target.closest ? e.target.closest('[data-period]') : null;
+      if (!chip) return;
+      var p = chip.getAttribute('data-period');
+      if (p === reportState.period) return;
+      reportState.period = p;
+      syncReportUI();
+      loadReport();
+    });
+
+    // v6：加班计算
+    $('otAddBtn').addEventListener('click', function () { openOtEdit(null); });
+    $('otMonth').addEventListener('change', function () {
+      if (this.value) { otState.month = this.value; loadOvertime(); }
+    });
+    $('otKeyword').addEventListener('input', function () {
+      otState.keyword = this.value.trim();
+      clearTimeout(otState.timer);
+      otState.timer = setTimeout(loadOvertime, 220);
+    });
+    $('otExportBtn').addEventListener('click', function () {
+      location.href = '/api/overtime/export?month=' + encodeURIComponent(otState.month) +
+        '&keyword=' + encodeURIComponent(otState.keyword || '');
+    });
+    $('otTypeChips').addEventListener('click', function (e) {
+      var chip = e.target && e.target.closest ? e.target.closest('[data-ottype]') : null;
+      if (!chip) return;
+      otState.editType = chip.getAttribute('data-ottype');
+      syncOtType();
+      $('ot_multiplier').value = OT_TYPES[otState.editType] || 1.5;
+      otPreview();
+    });
+    $('otQuickHours').addEventListener('click', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('[data-othours]') : null;
+      if (!b) return;
+      $('ot_hours').value = b.getAttribute('data-othours');
+      otPreview();
+    });
+    ['ot_hours', 'ot_rate', 'ot_multiplier'].forEach(function (id) {
+      $(id).addEventListener('input', otPreview);
+    });
+    $('otSaveBtn').addEventListener('click', saveOt);
+    $('otList').addEventListener('click', function (e) {
+      var el = e.target && e.target.closest ? e.target.closest('[data-ot-edit],[data-ot-del]') : null;
+      if (!el) return;
+      if (el.hasAttribute('data-ot-del')) { deleteOt(parseInt(el.getAttribute('data-ot-del'), 10)); return; }
+      var id = parseInt(el.getAttribute('data-ot-edit'), 10);
+      var rec = otState.records.find(function (x) { return x.id === id; });
+      if (rec) openOtEdit(rec);
     });
 
     Array.prototype.forEach.call(document.querySelectorAll('[data-ostatus]'), function (b) {

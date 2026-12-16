@@ -28,6 +28,12 @@ st_tableware = json.loads(call("GET", "/api/stocktakes?kind=tableware"))
 tw_payload = json.loads(call("GET", "/api/tableware"))
 twlogs_payload = json.loads(call("GET", "/api/tableware/logs"))
 st_payload = {"liquor": st_liquor.get("stocktakes", []), "tableware": st_tableware.get("stocktakes", [])}
+ot_payload = json.loads(call("GET", "/api/overtime"))
+from datetime import date as _date
+_today = _date.today().strftime("%Y-%m-%d")
+report_periods = {}
+for _p in ("day", "week", "month"):
+    report_periods[_p] = json.loads(call("GET", "/api/reports/settlements?period=%s&date=%s" % (_p, _today)))
 
 
 def inline_photos(obj):
@@ -56,7 +62,7 @@ js = open(os.path.join(ROOT, "static", "app.js"), encoding="utf-8").read()
 mock = """
 <script>
 (function(){
-  var DB = { items: %s, orders: %s, tx: %s, users: %s, meta: %s, report: %s, stocktakes: %s, tableware: %s, twlogs: %s };
+  var DB = { items: %s, orders: %s, tx: %s, users: %s, meta: %s, report: %s, stocktakes: %s, tableware: %s, twlogs: %s, ot: %s, reports: %s };
   function parseQuery(url) {
     var q = {};
     var i = url.indexOf('?');
@@ -71,7 +77,9 @@ mock = """
     var body = { ok: true };
     var q = parseQuery(url);
     if (/\\/api\\/temp-orders\\/meta/.test(url)) body = DB.meta;
+    else if (url.indexOf('/api/reports/settlements') === 0) body = DB.reports[q.period || 'day'];
     else if (/\\/api\\/reports\\/monthly/.test(url)) body = DB.report;
+    else if (url.indexOf('/api/overtime') === 0) body = DB.ot;
     else if (url.indexOf('/api/tableware/logs') === 0) body = DB.twlogs;
     else if (url.indexOf('/api/tableware') === 0) body = DB.tableware;
     else if (/\\/api\\/stocktakes\\/\\d+$/.test(url)) {
@@ -106,7 +114,8 @@ mock = """
        json.dumps(tx_payload, ensure_ascii=False), json.dumps(users_payload, ensure_ascii=False),
        json.dumps(meta_payload, ensure_ascii=False), json.dumps(report_payload, ensure_ascii=False),
        json.dumps(st_payload, ensure_ascii=False), json.dumps(tw_payload, ensure_ascii=False),
-       json.dumps(twlogs_payload, ensure_ascii=False))
+       json.dumps(twlogs_payload, ensure_ascii=False),
+       json.dumps(ot_payload, ensure_ascii=False), json.dumps(report_periods, ensure_ascii=False))
 
 page = re.sub(r'<link rel="stylesheet"[^>]*>\s*', '', page)
 page = page.replace("</head>", "<style>" + css + "</style>\n</head>")
@@ -133,8 +142,12 @@ write("demo_settings.html", '<script>setTimeout(function(){document.querySelecto
 write("demo_detail.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){var c=document.querySelectorAll(".order-card");if(c.length){c[0].click();}},450);},300);</script>')
 # 审核页（待审核单据）
 write("demo_review.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){document.querySelector(\'[data-ostatus="pending"]\').click();setTimeout(function(){var c=document.querySelectorAll(".order-card");if(c.length){c[0].click();setTimeout(function(){var b=document.getElementById("odReview");if(b)b.click();},300);}},350);},250);},300);</script>')
-# 月报
-write("demo_report.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){var b=document.getElementById("reportBtn");if(b)b.click();},300);},300);</script>')
+# 日/周/月汇总
+write("demo_report.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){var b=document.getElementById("reportBtn");if(b)b.click();setTimeout(function(){var w=document.querySelector(\'#reportPeriodBar [data-period="week"]\');if(w)w.click();},350);},300);},300);</script>')
+write("demo_report_day.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){var b=document.getElementById("reportBtn");if(b)b.click();},300);},300);</script>')
+# v6：加班计算页 / 加班登记弹窗（结算员）
+write("demo_overtime.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="overtime"]\').click();},300);</script>', src=cashier_page)
+write("demo_ot_modal.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="overtime"]\').click();setTimeout(function(){document.getElementById("otAddBtn").click();setTimeout(function(){document.getElementById("otQuickHours").querySelector(\'[data-othours="2"]\').click();},250);},350);},300);</script>', src=cashier_page)
 # 结算员：单据列表 + 费用结算
 write("demo_cashier.html", '<script>setTimeout(function(){},400);</script>', src=cashier_page)
 write("demo_fee.html", '<script>setTimeout(function(){setTimeout(function(){var c=document.querySelectorAll(".order-card");if(c.length){c[0].click();setTimeout(function(){var b=document.getElementById("odSettle");if(b)b.click();},350);}},300);},400);</script>', src=cashier_page)
