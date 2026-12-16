@@ -21,6 +21,8 @@ items_payload = json.loads(call("GET", "/api/items"))
 orders_payload = json.loads(call("GET", "/api/temp-orders?status=all"))
 tx_payload = json.loads(call("GET", "/api/transactions"))
 users_payload = json.loads(call("GET", "/api/users"))
+meta_payload = json.loads(call("GET", "/api/temp-orders/meta"))
+report_payload = json.loads(call("GET", "/api/reports/monthly"))
 
 css = open(os.path.join(ROOT, "static", "style.css"), encoding="utf-8").read() + "\n" + \
       open(os.path.join(ROOT, "static", "app.css"), encoding="utf-8").read()
@@ -29,15 +31,36 @@ js = open(os.path.join(ROOT, "static", "app.js"), encoding="utf-8").read()
 mock = """
 <script>
 (function(){
-  var DB = { items: %s, orders: %s, tx: %s, users: %s };
+  var DB = { items: %s, orders: %s, tx: %s, users: %s, meta: %s, report: %s };
+  function parseQuery(url) {
+    var q = {};
+    var i = url.indexOf('?');
+    if (i < 0) return q;
+    url.slice(i + 1).split('&').forEach(function (kv) {
+      var p = kv.split('=');
+      if (p[0]) q[decodeURIComponent(p[0])] = decodeURIComponent(p[1] || '');
+    });
+    return q;
+  }
   window.fetch = function (url, opts) {
     var body = { ok: true };
-    if (/\\/api\\/temp-orders\\/\\d+$/.test(url)) {
+    var q = parseQuery(url);
+    if (/\\/api\\/temp-orders\\/meta/.test(url)) body = DB.meta;
+    else if (/\\/api\\/reports\\/monthly/.test(url)) body = DB.report;
+    else if (/\\/api\\/temp-orders\\/\\d+$/.test(url)) {
       var oid = parseInt(url.split('/').pop(), 10);
       body = { ok: true, order: (DB.orders.orders || []).filter(function(o){ return o.id === oid; })[0] };
     }
     else if (url.indexOf('/api/items') === 0) body = DB.items;
-    else if (url.indexOf('/api/temp-orders') === 0) body = DB.orders;
+    else if (url.indexOf('/api/temp-orders') === 0) {
+      var list = (DB.orders.orders || []).filter(function (o) {
+        if (q.status && q.status !== 'all' && o.status !== q.status) return false;
+        if (q.date && o.bill_date !== q.date) return false;
+        if (q.room && o.room_name !== q.room) return false;
+        return true;
+      });
+      body = { ok: true, orders: list };
+    }
     else if (url.indexOf('/api/transactions') === 0) body = DB.tx;
     else if (url.indexOf('/api/users') === 0) body = DB.users;
     return Promise.resolve({ ok: true, json: function(){ return Promise.resolve(body); } });
@@ -45,22 +68,37 @@ mock = """
 })();
 </script>
 """ % (json.dumps(items_payload, ensure_ascii=False), json.dumps(orders_payload, ensure_ascii=False),
-       json.dumps(tx_payload, ensure_ascii=False), json.dumps(users_payload, ensure_ascii=False))
+       json.dumps(tx_payload, ensure_ascii=False), json.dumps(users_payload, ensure_ascii=False),
+       json.dumps(meta_payload, ensure_ascii=False), json.dumps(report_payload, ensure_ascii=False))
 
 page = re.sub(r'<link rel="stylesheet"[^>]*>\s*', '', page)
 page = page.replace("</head>", "<style>" + css + "</style>\n</head>")
 page = re.sub(r'<script src="/static/app\.js[^"]*"></script>', lambda m: mock + "\n<script>\n" + js + "\n</script>", page)
 
+# 结算员视角页面
+cashier_page = page.replace("window.IS_ADMIN = true;", "window.IS_ADMIN = false;")
+cashier_page = re.sub(r'window\.CURRENT_USER = \{[^}]*\};',
+                      'window.CURRENT_USER = {"id": 99, "username": "cashier", "role": "cashier"};', cashier_page)
+
 outdir = os.path.join(ROOT, "preview")
 os.makedirs(outdir, exist_ok=True)
 
-def write(name, extra=""):
-    html = page.replace("</body>", extra + "</body>") if extra else page
+
+def write(name, extra="", src=None):
+    html = (src or page).replace("</body>", extra + "</body>") if extra else (src or page)
     open(os.path.join(outdir, name), "w", encoding="utf-8").write(html)
+
 
 write("demo_stock.html")
 write("demo_orders.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();},300);</script>')
-write("demo_neworder.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){document.getElementById("newOrderBtn").click();setTimeout(function(){document.getElementById("oe_addRow").click();},200);},250);},300);</script>')
+write("demo_neworder.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){document.getElementById("newOrderBtn").click();setTimeout(function(){document.getElementById("oe_addRow").click();},250);},250);},300);</script>')
 write("demo_settings.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="settings"]\').click();},300);</script>')
 write("demo_detail.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){var c=document.querySelectorAll(".order-card");if(c.length){c[0].click();}},450);},300);</script>')
+# 审核页（待审核单据）
+write("demo_review.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){document.querySelector(\'[data-ostatus="pending"]\').click();setTimeout(function(){var c=document.querySelectorAll(".order-card");if(c.length){c[0].click();setTimeout(function(){var b=document.getElementById("odReview");if(b)b.click();},300);}},350);},250);},300);</script>')
+# 月报
+write("demo_report.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){var b=document.getElementById("reportBtn");if(b)b.click();},300);},300);</script>')
+# 结算员：单据列表 + 费用结算
+write("demo_cashier.html", '<script>setTimeout(function(){},400);</script>', src=cashier_page)
+write("demo_fee.html", '<script>setTimeout(function(){setTimeout(function(){var c=document.querySelectorAll(".order-card");if(c.length){c[0].click();setTimeout(function(){var b=document.getElementById("odSettle");if(b)b.click();},350);}},300);},400);</script>', src=cashier_page)
 print("demo html written")

@@ -455,6 +455,86 @@ body.modal-open { overflow: hidden; }
 .settle-summary { margin-top: 16px; padding: 12px 14px; background: var(--primary-tint); border-radius: 12px; text-align: right; font-size: 14px; }
 .settle-summary b { color: var(--primary); font-size: 19px; }
 
+/* ===== v4：结算员 / 费用结算 / 审核 / 月报 ===== */
+.panel-actions { display: flex; align-items: center; gap: 8px; }
+.order-filter.seg-5 .cat-chip { font-size: 12px; padding: 0 2px; }
+.order-filters {
+  display: flex; align-items: center; gap: 8px; margin: -4px 0 12px;
+}
+.order-filters .field-input {
+  height: 36px; font-size: 14px; padding: 0 10px; min-width: 0; flex: 1;
+  border: none; border-radius: 10px; background: var(--card);
+  box-shadow: var(--shadow-sm); color: var(--text);
+  -webkit-appearance: none; appearance: none;
+}
+.order-filters .btn { flex: 0 0 auto; height: 36px; padding: 0 10px; font-size: 13px; }
+.order-status.pending { background: var(--primary-tint); color: var(--primary); }
+.order-status.rejected { background: var(--danger-tint); color: var(--danger); }
+.order-card.rejected { box-shadow: inset 3px 0 0 var(--danger), var(--shadow-sm); }
+.order-card.pending { box-shadow: inset 3px 0 0 var(--primary), var(--shadow-sm); }
+.bill-tag {
+  font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 6px;
+  background: rgba(175, 82, 222, .12); color: #8944AB;
+}
+.fee-block { margin-top: 16px; }
+.fee-block .oe-items-head { margin-top: 0; }
+.fee-block .form-row-2 { margin-bottom: 8px; }
+.fee-line {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  font-size: 13.5px; color: var(--text-2); padding: 5px 0;
+}
+.fee-line b { color: var(--text); font-variant-numeric: tabular-nums; }
+.fee-line.total { border-top: .5px solid var(--separator); margin-top: 4px; padding-top: 9px; font-size: 15px; }
+.fee-line.total b { font-size: 20px; color: var(--primary); font-weight: 700; }
+.fee-card {
+  background: var(--fill-2); border-radius: 14px; padding: 12px 14px; margin-top: 14px;
+}
+.fee-card-title { font-size: 13px; font-weight: 600; color: var(--text-2); margin-bottom: 4px; }
+.fee-tags { margin-top: 8px; }
+.other-row {
+  display: grid; grid-template-columns: 1fr 110px 34px; gap: 8px; align-items: center; margin-bottom: 8px;
+}
+.other-row .field-input { height: 38px; font-size: 15px; }
+.other-del {
+  width: 34px; height: 38px; border: none; border-radius: 9px; padding: 0; cursor: pointer;
+  background: var(--danger-tint); color: var(--danger); font-size: 14px;
+}
+.req { color: var(--danger); }
+.reject-note { color: var(--danger); font-weight: 600; }
+.reject-line { color: var(--danger); font-weight: 600; }
+.review-tip { font-size: 13px; color: var(--text-2); margin: 12px 0 8px; }
+.detail-table textarea, textarea.field-input {
+  width: 100%; border: none; border-radius: 11px; padding: 10px 12px;
+  background: var(--fill); color: var(--text); font-size: 15px; outline: none;
+  font-family: inherit; resize: vertical; box-sizing: border-box;
+}
+textarea.field-input:focus { background: #fff; box-shadow: 0 0 0 3px rgba(0, 122, 255, .18), inset 0 0 0 1px rgba(0, 122, 255, .35); }
+.log-list { display: flex; flex-direction: column; gap: 8px; }
+.log-item { background: var(--fill-2); border-radius: 11px; padding: 9px 12px; }
+.log-head { font-size: 12.5px; color: var(--text-2); display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; }
+.log-head b { color: var(--text); font-weight: 600; }
+.log-head span { color: var(--text-3); font-size: 11.5px; margin-left: auto; }
+.log-note { font-size: 12.5px; color: var(--text-2); margin-top: 3px; line-height: 1.5; word-break: break-all; }
+.user-role.cashier { background: rgba(175, 82, 222, .13); color: #8944AB; }
+
+/* 月报 */
+.report-toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+.report-toolbar .field-input { flex: 1; height: 38px; font-size: 15px; border: none; border-radius: 10px; padding: 0 10px; background: var(--fill); color: var(--text); }
+.report-toolbar .btn { flex: 0 0 auto; text-decoration: none; }
+.report-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.report-card {
+  background: var(--fill-2); border-radius: 12px; padding: 10px 12px; text-align: center;
+}
+.report-card b { display: block; font-size: 18px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.report-card span { display: block; font-size: 11.5px; color: var(--text-3); margin-top: 2px; }
+.report-card.total { grid-column: 1 / -1; background: var(--primary-tint); }
+.report-card.total b { color: var(--primary); font-size: 22px; }
+.report-sub { font-size: 12.5px; color: var(--text-3); margin: 10px 0 4px; text-align: center; }
+.report-sec { margin-top: 16px; }
+.report-sec h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--text-2); }
+.report-table th, .report-table td { padding: 8px 4px; font-size: 13px; }
+.rep-sub { font-size: 11px; color: var(--text-3); font-weight: 400; margin-top: 2px; }
+
 /* ===== 平板 / 桌面 ===== */
 @media (min-width: 700px) {
   .stats-wrap, .filter-wrap, .list-wrap, .stock-toolbar { max-width: 860px; margin-left: auto; margin-right: auto; }

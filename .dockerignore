@@ -2,7 +2,10 @@ data/*.db
 data/*.db-*
 test_api.py
 test_temp_order.py
+test_v2.py
+test_v4.py
 preview/
 __pycache__/
 *.pyc
-
+*.bak_*
+.git/

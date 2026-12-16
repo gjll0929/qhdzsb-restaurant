@@ -2,8 +2,13 @@
   'use strict';
   var IS_ADMIN = !!window.IS_ADMIN;
   var ROLE = (window.CURRENT_USER && window.CURRENT_USER.role) || 'viewer';
-  var CAN_MANAGE = ROLE === 'admin' || ROLE === 'keeper';   // 可入库、管理出库单
-  var ROLE_TEXT = { admin: '管理员', keeper: '库管员', viewer: '只读' };
+  var IS_ADMIN = ROLE === 'admin';
+  var IS_KEEPER = ROLE === 'keeper';
+  var IS_CASHIER = ROLE === 'cashier';
+  var CAN_MANAGE = IS_ADMIN || IS_KEEPER;   // 可入库、管理出库单、审核结算
+  var CAN_SETTLE = IS_ADMIN || IS_CASHIER;  // 可录入退回数量与费用结算
+  var ROLE_TEXT = { admin: '管理员', keeper: '库管员', cashier: '结算员', viewer: '只读' };
+  var STATUS_TEXT = { open: '待结算', pending: '待审核', rejected: '已驳回', settled: '已完成' };
   var CATEGORIES = window.CATEGORIES || [];
   var $ = function (id) { return document.getElementById(id); };
 
@@ -31,6 +36,10 @@
         return d;
       });
     });
+  }
+  function fmtMoney(n) {
+    n = Number(n || 0);
+    return n.toFixed(2);
   }
   function fmtNum(n) {
     n = Number(n || 0);
@@ -64,7 +73,15 @@
     $('userRole').textContent = ROLE_TEXT[ROLE] || ROLE;
     $('stockToolbar').style.display = IS_ADMIN ? 'flex' : 'none';
     $('newOrderBtn').style.display = CAN_MANAGE ? 'inline-flex' : 'none';
+    $('reportBtn').style.display = IS_ADMIN ? 'inline-flex' : 'none';
     $('clearRecordsBtn').style.display = IS_ADMIN ? 'inline-flex' : 'none';
+    if (IS_CASHIER) {
+      // 结算员仅可访问出库单模块（设置页仅保留修改密码/退出）
+      Array.prototype.forEach.call(document.querySelectorAll('.nav-item'), function (n) {
+        var t = n.getAttribute('data-tab');
+        if (t === 'stock' || t === 'records') n.style.display = 'none';
+      });
+    }
   }
 
   /* ---------- 分类栏 ---------- */
@@ -429,6 +446,7 @@
   }
 
   function switchTab(tab) {
+    if (IS_CASHIER && (tab === 'stock' || tab === 'records')) tab = 'orders';
     state.currentTab = tab;
     Array.prototype.forEach.call(document.querySelectorAll('.nav-item'), function (n) {
       n.classList.toggle('active', n.getAttribute('data-tab') === tab);
@@ -451,12 +469,15 @@
     window.scrollTo(0, 0);
   }
 
-  /* ================= 临时出库单 ================= */
+  /* ================= 临时出库单 / 费用结算 / 审核 ================= */
   var ROOMS = ['北戴河', '山海关', '天马', '青龙', '夷齐', '15楼', '其他'];
   var MAX_PHOTOS = 4;
+  var ACTION_TEXT = { submit: '提交结算', resubmit: '重新提交', reject: '审核驳回', approve: '审核通过' };
 
   var orderState = {
     status: 'open',
+    date: IS_CASHIER ? todayStr() : '',
+    roomFilter: '',
     orders: [],
     allItems: [],        // 库存全部条目（用于下拉）
     editRows: [],        // 编辑单据的明细行 [{item_id, category, out_qty}]
@@ -466,7 +487,15 @@
     photos: [],          // 建单照片（已保存地址 或 新图 dataURL）
     settleOrder: null,   // 当前结算单据
     settleQty: {},       // 明细id -> 退回数量
-    settlePhotos: []     // 结算现场照片
+    settlePhotos: [],    // 结算现场照片
+    feeStandard: 0,      // 餐标（元/人）
+    feeHeadcount: 0,     // 用餐人数
+    feeOthers: [],       // 其他费用 [{name, amount}]
+    billingType: '',     // 结算类型：挂账/免单/内部
+    reviewOrder: null,
+    metaUnits: [],
+    metaRooms: [],
+    metaLoaded: false
   };
 
   var sign = { ctx: null, drawing: false, hasInk: false, bound: false };
@@ -476,46 +505,123 @@
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   }
 
+  /* ---------- 快捷选项（用餐单位 / 厅房） ---------- */
+  function loadMeta(force) {
+    if (orderState.metaLoaded && !force) return Promise.resolve();
+    return api('/api/temp-orders/meta').then(function (res) {
+      orderState.metaLoaded = true;
+      orderState.metaUnits = res.meal_units || [];
+      orderState.metaRooms = res.rooms || [];
+      renderOrderRoomFilter();
+      renderUnitChips();
+    }).catch(function () { /* 静默 */ });
+  }
+
+  function renderOrderRoomFilter() {
+    var sel = $('orderRoomFilter');
+    if (!sel) return;
+    var cur = sel.value;
+    var rooms = ROOMS.filter(function (r) { return r !== '其他'; });
+    orderState.metaRooms.forEach(function (r) { if (rooms.indexOf(r) < 0) rooms.push(r); });
+    sel.innerHTML = '<option value="">全部厅房</option>' + rooms.map(function (r) {
+      return '<option value="' + esc(r) + '">' + esc(r) + '</option>';
+    }).join('');
+    sel.value = cur;
+  }
+
+  function renderUnitChips() {
+    var box = $('oe_unitChips');
+    var input = $('oe_mealUnit');
+    if (!box || !input) return;
+    var units = orderState.metaUnits || [];
+    var dl = $('oe_unitList');
+    if (dl) dl.innerHTML = units.map(function (u) { return '<option value="' + esc(u) + '"></option>'; }).join('');
+    if (!units.length) { box.innerHTML = ''; box.style.display = 'none'; return; }
+    box.style.display = 'flex';
+    var cur = (input.value || '').trim();
+    box.innerHTML = units.slice(0, 8).map(function (u) {
+      return '<button type="button" class="sel-chip' + (u === cur ? ' active' : '') + '" data-unit="' + esc(u) + '">' + esc(u) + '</button>';
+    }).join('');
+    Array.prototype.forEach.call(box.querySelectorAll('.sel-chip'), function (b) {
+      b.addEventListener('click', function () {
+        input.value = b.getAttribute('data-unit');
+        renderUnitChips();
+      });
+    });
+  }
+
+  /* ---------- 单据列表 ---------- */
   function loadOrders() {
     var box = $('orderList');
     if (!orderState.orders.length) box.innerHTML = '<div class="loading">加载中…</div>';
-    return api('/api/temp-orders?status=' + encodeURIComponent(orderState.status)).then(function (res) {
+    var qs = 'status=' + encodeURIComponent(orderState.status);
+    if (orderState.date) qs += '&date=' + encodeURIComponent(orderState.date);
+    if (orderState.roomFilter) qs += '&room=' + encodeURIComponent(orderState.roomFilter);
+    return api('/api/temp-orders?' + qs).then(function (res) {
       orderState.orders = res.orders || [];
       renderOrders();
     }).catch(function (e) { box.innerHTML = '<div class="empty-state">' + esc(e.message) + '</div>'; });
+  }
+
+  function orderHint(o) {
+    var st = o.status;
+    if (st === 'open') {
+      if (CAN_SETTLE) return '点击进入费用结算 →';
+      if (CAN_MANAGE) return '等待结算员录入费用';
+      return '';
+    }
+    if (st === 'pending') {
+      if (CAN_MANAGE) return '点击审核结算 →';
+      return '等待库管员审核';
+    }
+    if (st === 'rejected') {
+      if (CAN_SETTLE) return '已驳回：' + (o.review_note || '') + '，点击修改重提 →';
+      return '已驳回，等待结算员修改';
+    }
+    return '';
   }
 
   function renderOrders() {
     var box = $('orderList');
     if (!orderState.orders.length) {
       var label = orderState.status === 'open' ? '暂无待结算单据' :
-                  orderState.status === 'settled' ? '暂无已结算单据' : '暂无单据';
+                  orderState.status === 'pending' ? '暂无待审核单据' :
+                  orderState.status === 'rejected' ? '暂无已驳回单据' :
+                  orderState.status === 'settled' ? '暂无已完成单据' : '暂无单据';
+      var sub = '';
+      if (orderState.status === 'open' && CAN_MANAGE) sub = '点上方“新建单据”开始';
+      if (orderState.status === 'pending' && CAN_MANAGE) sub = '结算员提交后会自动出现在这里';
       box.innerHTML = '<div class="empty-state"><svg class="empty-icon"><use href="#i-orders"></use></svg><p>' + label + '</p>' +
-        '<p class="empty-sub">' + (CAN_MANAGE ? '点上方“新建单据”开始' : '') + '</p></div>';
+        '<p class="empty-sub">' + sub + '</p></div>';
       return;
     }
     box.innerHTML = orderState.orders.map(function (o) {
-      var isOpen = o.status === 'open';
+      var st = o.status || 'open';
       var preview = (o.items || []).slice(0, 4).map(function (i) {
         return esc(i.item_name) + ' ×' + fmtNum(i.out_qty);
       }).join('、');
       if ((o.items || []).length > 4) preview += ' 等';
       var subParts = [esc(o.bill_date)];
+      if (o.meal_unit) subParts.push('单位 ' + esc(o.meal_unit));
       subParts.push(o.signature ? '使用人已签' : ('使用人 ' + esc(o.user_name || '—')));
+      if (st !== 'open' && o.cashier_name) subParts.push('结算员 ' + esc(o.cashier_name));
       if ((o.photos || []).length) subParts.push('酒水照片 ' + o.photos.length);
-      if (!isOpen && (o.settle_photos || []).length) subParts.push('结算照片 ' + o.settle_photos.length);
-      return '<div class="order-card ' + (isOpen ? '' : 'settled') + '" data-oid="' + o.id + '">' +
+      if (st !== 'open' && (o.settle_photos || []).length) subParts.push('结算照片 ' + o.settle_photos.length);
+      var hint = orderHint(o);
+      return '<div class="order-card ' + st + '" data-oid="' + o.id + '">' +
         '<div class="order-top">' +
           '<div><div class="order-room">' + esc(o.room_name) + '</div>' +
           '<div class="order-date">' + subParts.join(' · ') + '</div></div>' +
-          '<span class="order-status ' + o.status + '">' + (isOpen ? '待结算' : '已结算') + '</span>' +
+          '<span class="order-status ' + st + '">' + (STATUS_TEXT[st] || st) + '</span>' +
         '</div>' +
         '<div class="order-meta"><span>品种 <b>' + o.item_count + '</b></span>' +
           '<span>出库合计 <b>' + fmtNum(o.total_out) + '</b></span>' +
-          (isOpen ? '' : '<span>实用 <b>' + fmtNum(o.total_used) + '</b></span>') +
+          (st !== 'open' ? '<span>实用 <b>' + fmtNum(o.total_used) + '</b></span>' : '') +
+          (o.total_fee > 0 ? '<span>总费用 <b>¥' + fmtMoney(o.total_fee) + '</b></span>' : '') +
+          (o.billing_type ? '<span class="bill-tag">' + esc(o.billing_type) + '</span>' : '') +
           (o.note ? '<span>备注 ' + esc(o.note) + '</span>' : '') + '</div>' +
         '<div class="order-preview">' + (preview || '（无明细）') + '</div>' +
-        (isOpen ? '<div class="order-hint">用餐结束后点击结算清点 →</div>' : '') +
+        (hint ? '<div class="order-hint">' + esc(hint) + '</div>' : '') +
       '</div>';
     }).join('');
     Array.prototype.forEach.call(box.querySelectorAll('.order-card'), function (card) {
@@ -525,6 +631,7 @@
     });
   }
 
+  /* ---------- 详情辅助 ---------- */
   function photoGridHtml(list) {
     if (!list || !list.length) return '';
     return '<div class="photo-grid detail-photos">' + list.map(function (u) {
@@ -539,29 +646,68 @@
     return esc(o.user_name || '—');
   }
 
+  function feeSummaryHtml(o) {
+    if (o.status === 'open') return '';
+    var hasFee = o.billing_type || o.total_fee || o.wine_fee || o.meal_fee || o.other_fee;
+    if (!hasFee) return '';
+    var others = (o.other_fees || []).map(function (f) {
+      return esc(f.name) + ' ¥' + fmtMoney(f.amount);
+    });
+    return '<div class="fee-card">' +
+      '<div class="fee-card-title">费用构成</div>' +
+      '<div class="fee-line"><span>酒水费用</span><b>¥' + fmtMoney(o.wine_fee) + '</b></div>' +
+      '<div class="fee-line"><span>餐费' + (o.headcount ? '（¥' + fmtMoney(o.meal_standard) + ' × ' + o.headcount + '人）' : '') + '</span><b>¥' + fmtMoney(o.meal_fee) + '</b></div>' +
+      '<div class="fee-line"><span>其他费用' + (others.length ? '（' + others.join('、') + '）' : '') + '</span><b>¥' + fmtMoney(o.other_fee) + '</b></div>' +
+      '<div class="fee-line total"><span>总费用</span><b>¥' + fmtMoney(o.total_fee) + '</b></div>' +
+      (o.billing_type ? '<div class="fee-tags"><span class="bill-tag">' + esc(o.billing_type) + '</span></div>' : '') +
+      '</div>';
+  }
+
+  function logsHtml(o) {
+    if (!o.logs || !o.logs.length) return '';
+    return '<div class="detail-photos-title">操作日志</div><div class="log-list">' + o.logs.map(function (l) {
+      return '<div class="log-item"><div class="log-head"><b>' + (ACTION_TEXT[l.action] || esc(l.action)) + '</b> · ' +
+        esc(l.operator) + '（' + (ROLE_TEXT[l.role] || esc(l.role)) + '）<span>' + esc(l.created_at) + '</span></div>' +
+        (l.note ? '<div class="log-note">' + esc(l.note) + '</div>' : '') + '</div>';
+    }).join('') + '</div>';
+  }
+
   function openOrderDetail(oid) {
     api('/api/temp-orders/' + oid).then(function (res) {
       var o = res.order;
-      var isOpen = o.status === 'open';
+      var st = o.status || 'open';
+      var isOpen = st === 'open';
       $('orderDetailTitle').textContent = o.room_name + ' · 出库单';
       var rows = o.items.map(function (i) {
+        var price = Number(i.sale_price || 0);
+        if (isOpen) {
+          return '<tr><td class="name">' + esc(i.item_name) + '</td><td>' + fmtNum(i.out_qty) + '</td><td>' + fmtMoney(price) + '</td></tr>';
+        }
         return '<tr>' +
           '<td class="name">' + esc(i.item_name) + '</td>' +
           '<td>' + fmtNum(i.out_qty) + '</td>' +
-          (isOpen ? '' : '<td>' + fmtNum(i.return_qty) + '</td><td class="used">' + fmtNum(i.used_qty) + '</td>') +
+          '<td>' + fmtNum(i.return_qty) + '</td>' +
+          '<td class="used">' + fmtNum(i.used_qty) + '</td>' +
+          '<td>' + fmtMoney(i.used_qty * price) + '</td>' +
           '</tr>';
       }).join('');
       var thead = isOpen
-        ? '<tr><th style="text-align:left">品名</th><th>出库</th></tr>'
-        : '<tr><th style="text-align:left">品名</th><th>出库</th><th>退回</th><th>实用</th></tr>';
+        ? '<tr><th style="text-align:left">品名</th><th>出库</th><th>售价</th></tr>'
+        : '<tr><th style="text-align:left">品名</th><th>出库</th><th>退回</th><th>实用</th><th>金额</th></tr>';
       var html = '<div class="detail-head">' +
         '<div class="dh-room">' + esc(o.room_name) + '</div>' +
         '<div class="dh-grid">' +
           '<div>日期：' + esc(o.bill_date) + '</div>' +
-          '<div>状态：' + (isOpen ? '待结算' : '已结算') + '</div>' +
+          '<div>状态：' + (STATUS_TEXT[st] || st) + '</div>' +
+          (o.meal_unit ? '<div>用餐单位：' + esc(o.meal_unit) + '</div>' : '') +
           '<div>开单人：' + esc(o.operator) + '</div>' +
-          (o.settled_at ? '<div>结算时间：' + esc(o.settled_at) + '</div>' : '') +
+          (st !== 'open' ? '<div>结算员：' + esc(o.cashier_name || '—') + '</div>' : '') +
+          (o.settle_no ? '<div>结算单号：' + esc(o.settle_no) + '</div>' : '') +
+          (o.submitted_at ? '<div>提交时间：' + esc(o.submitted_at) + '</div>' : '') +
+          (o.reviewed_by ? '<div>审核人：' + esc(o.reviewed_by) + '</div>' : '') +
+          (o.reviewed_at ? '<div>审核时间：' + esc(o.reviewed_at) + '</div>' : '') +
           (o.note ? '<div style="grid-column:1/-1">备注：' + esc(o.note) + '</div>' : '') +
+          (st === 'rejected' && o.review_note ? '<div class="reject-line" style="grid-column:1/-1">驳回原因：' + esc(o.review_note) + '</div>' : '') +
         '</div>' +
         '<div class="dh-sign"><span>使用人签字：</span>' + signHtml(o) + '</div>' +
         '</div>' +
@@ -569,34 +715,46 @@
       if (!isOpen) {
         html += '<div class="detail-foot">本餐实际使用量合计 <b>' + fmtNum(o.total_used) + '</b></div>';
       }
+      html += feeSummaryHtml(o);
       if ((o.photos || []).length) {
         html += '<div class="detail-photos-title">酒水照片</div>' + photoGridHtml(o.photos);
       }
       if (!isOpen && (o.settle_photos || []).length) {
         html += '<div class="detail-photos-title">结算现场照片</div>' + photoGridHtml(o.settle_photos);
       }
+      html += logsHtml(o);
       $('orderDetailBody').innerHTML = html;
 
-      var foot = '';
-      if (CAN_MANAGE && isOpen) {
-        foot = (IS_ADMIN ? '<button class="btn btn-ghost" id="odDelete">删除</button>' : '') +
-               '<button class="btn btn-ghost" id="odEdit">编辑</button>' +
-               '<button class="btn btn-primary" id="odSettle">结算清点</button>';
-      } else {
-        foot = '<button class="btn btn-ghost" data-close="orderDetailModal">关闭</button>';
+      var btns = [];
+      if (st === 'open') {
+        if (IS_ADMIN) btns.push('<button class="btn btn-ghost" id="odDelete">删除</button>');
+        if (CAN_MANAGE) btns.push('<button class="btn btn-ghost" id="odEdit">编辑</button>');
+        if (CAN_SETTLE) btns.push('<button class="btn btn-primary" id="odSettle">费用结算</button>');
+      } else if (st === 'rejected') {
+        if (CAN_SETTLE) btns.push('<button class="btn btn-primary" id="odSettle">修改并重新提交</button>');
+      } else if (st === 'pending') {
+        if (CAN_MANAGE) btns.push('<button class="btn btn-primary" id="odReview">审核结算</button>');
       }
-      $('orderDetailFoot').innerHTML = foot;
-      if (CAN_MANAGE && isOpen) {
+      var hasPrimary = btns.some(function (b) { return b.indexOf('btn-primary') >= 0; });
+      if (!hasPrimary) btns.unshift('<button class="btn btn-ghost" data-close="orderDetailModal">关闭</button>');
+      $('orderDetailFoot').innerHTML = btns.join('');
+
+      if ($('odSettle')) {
         $('odSettle').addEventListener('click', function () { closeModal('orderDetailModal'); openSettle(o); });
+      }
+      if ($('odReview')) {
+        $('odReview').addEventListener('click', function () { closeModal('orderDetailModal'); openReview(o); });
+      }
+      if ($('odEdit')) {
         $('odEdit').addEventListener('click', function () { closeModal('orderDetailModal'); openOrderEdit(o); });
-        if (IS_ADMIN) {
-          $('odDelete').addEventListener('click', function () {
-            if (!confirm('确定删除这张待结算单据？')) return;
-            api('/api/temp-orders/' + o.id, { method: 'DELETE' }).then(function () {
-              closeModal('orderDetailModal'); toast('已删除'); loadOrders();
-            }).catch(function (e) { toast(e.message); });
-          });
-        }
+      }
+      if ($('odDelete')) {
+        $('odDelete').addEventListener('click', function () {
+          if (!confirm('确定删除这张待结算单据？')) return;
+          api('/api/temp-orders/' + o.id, { method: 'DELETE' }).then(function () {
+            closeModal('orderDetailModal'); toast('已删除'); loadOrders();
+          }).catch(function (e) { toast(e.message); });
+        });
       }
       openModal('orderDetailModal');
     }).catch(function (e) { toast(e.message); });
@@ -775,12 +933,13 @@
 
   // ---------- 新建/编辑单据 ----------
   function openOrderEdit(order) {
-    ensureAllItems().then(function () {
+    Promise.all([ensureAllItems(), loadMeta()]).then(function () {
       if (order) {
         $('orderEditTitle').textContent = '编辑出库单';
         $('oe_id').value = order.id;
         $('oe_date').value = order.bill_date;
         $('oe_note').value = order.note || '';
+        $('oe_mealUnit').value = order.meal_unit || '';
         if (ROOMS.indexOf(order.room_name) >= 0 && order.room_name !== '其他') {
           orderState.room = order.room_name;
           $('oe_roomOther').value = '';
@@ -800,6 +959,7 @@
         $('oe_date').value = todayStr();
         $('oe_note').value = '';
         $('oe_roomOther').value = '';
+        $('oe_mealUnit').value = '';
         orderState.room = '';
         orderState.signature = null;
         orderState.signDrawn = false;
@@ -807,6 +967,7 @@
         orderState.editRows = [];
       }
       renderRoomChips();
+      renderUnitChips();
       renderEditRows();
       renderPhotos('oePhotos', orderState.photos);
       openModal('orderEditModal');
@@ -825,6 +986,7 @@
   function saveOrderEdit() {
     var bill_date = $('oe_date').value;
     var note = $('oe_note').value.trim();
+    var meal_unit = $('oe_mealUnit').value.trim();
     var room_name = (orderState.room === '其他' ? $('oe_roomOther').value : (orderState.room || '')).trim();
     if (!bill_date) { toast('请选择用餐日期'); return; }
     if (!room_name) { toast(orderState.room === '其他' ? '请填写厅房名' : '请选择厅房名'); return; }
@@ -847,6 +1009,7 @@
     var payload = {
       bill_date: bill_date,
       room_name: room_name,
+      meal_unit: meal_unit,
       note: note,
       items: items,
       signature: signature,
@@ -858,6 +1021,8 @@
     req.then(function () {
       closeModal('orderEditModal');
       toast(id ? '已保存' : '单据已创建');
+      orderState.metaLoaded = false;
+      loadMeta(true);
       loadOrders(); loadItems();
     }).catch(function (e) { toast(e.message); });
   }
@@ -937,26 +1102,45 @@
     $('oeTotal').textContent = '共 ' + orderState.editRows.length + ' 项 · 出库合计 ' + fmtNum(total);
   }
 
-  // ---------- 结算 ----------
+  /* ---------- 费用结算（结算员 / 管理员） ---------- */
   function openSettle(order) {
+    var rejected = order.status === 'rejected';
     orderState.settleOrder = order;
     orderState.settleQty = {};
-    orderState.settlePhotos = [];
+    orderState.settlePhotos = rejected ? (order.settle_photos || []).slice() : [];
+    orderState.feeStandard = Number(order.meal_standard || 0);
+    orderState.feeHeadcount = parseInt(order.headcount || 0, 10) || 0;
+    orderState.feeOthers = (order.other_fees || []).map(function (f) {
+      return { name: f.name || '', amount: f.amount || 0 };
+    });
+    orderState.billingType = order.billing_type || '';
+    $('settleTitle').textContent = rejected ? '费用结算（修改重提）' : '费用结算';
     $('settleInfo').innerHTML = '<div class="si-room">' + esc(order.room_name) + '</div>' +
-      '<div style="color:var(--text-2);margin-top:4px">' + esc(order.bill_date) + (order.signature ? '' : ' · 使用人 ' + esc(order.user_name || '—')) + '</div>' +
+      '<div style="color:var(--text-2);margin-top:4px">' + esc(order.bill_date) +
+      (order.meal_unit ? ' · 用餐单位：' + esc(order.meal_unit) : '') +
+      (order.settle_no ? ' · 结算单号：' + esc(order.settle_no) : '') + '</div>' +
       (order.signature ? '<div class="si-sign"><span>使用人签字：</span><img class="sign-img small" src="' + esc(order.signature) + '" alt="使用人签名"></div>' : '');
+    if (rejected && order.review_note) {
+      $('settleTip').innerHTML = '<span class="reject-note">驳回原因：' + esc(order.review_note) + '</span> 请修改后重新提交审核。';
+    } else {
+      $('settleTip').textContent = '请填写每项实际退回数量、餐费与其他费用，系统按售价自动核算；提交后由库管员审核并扣减库存。';
+    }
     $('settleRows').innerHTML = order.items.map(function (i) {
-      orderState.settleQty[i.id] = 0;
-      return '<div class="settle-row" data-id="' + i.id + '" data-out="' + i.out_qty + '">' +
+      var ret = rejected ? Math.floor(Number(i.return_qty || 0)) : 0;
+      orderState.settleQty[i.id] = ret;
+      var price = Number(i.sale_price || 0);
+      var used = i.out_qty - ret;
+      return '<div class="settle-row" data-id="' + i.id + '" data-out="' + i.out_qty + '" data-price="' + price + '">' +
         '<div><div class="sr-name">' + esc(i.item_name) + '</div>' +
-        '<div class="sr-sub">出库 ' + fmtNum(i.out_qty) + ' ' + esc(i.unit) + '</div></div>' +
-        '<div><label>退回数</label><input class="sr-return" type="number" step="1" min="0" inputmode="numeric" max="' + i.out_qty + '" value="0"></div>' +
-        '<div class="sr-used"><label>实用</label><b class="sr-used-val">0</b></div>' +
+        '<div class="sr-sub">出库 ' + fmtNum(i.out_qty) + ' ' + esc(i.unit) + ' · 售价 ¥' + fmtMoney(price) + '</div></div>' +
+        '<div><label>退回数</label><input class="sr-return" type="number" step="1" min="0" inputmode="numeric" max="' + i.out_qty + '" value="' + ret + '"></div>' +
+        '<div class="sr-used"><label>实用</label><b class="sr-used-val">' + fmtNum(used) + '</b><div class="sr-amt">¥' + fmtMoney(used * price) + '</div></div>' +
       '</div>';
     }).join('');
     Array.prototype.forEach.call($('settleRows').querySelectorAll('.settle-row'), function (row) {
       var sid = parseInt(row.getAttribute('data-id'), 10);
       var outQty = parseFloat(row.getAttribute('data-out'));
+      var price = parseFloat(row.getAttribute('data-price')) || 0;
       var input = row.querySelector('.sr-return');
       input.addEventListener('input', function () {
         var ret = Number(input.value);
@@ -965,39 +1149,254 @@
         if (ret > outQty) ret = outQty;
         if (String(ret) !== input.value) input.value = ret;
         orderState.settleQty[sid] = ret;
-        row.querySelector('.sr-used-val').textContent = fmtNum(outQty - ret);
+        var used = outQty - ret;
+        row.querySelector('.sr-used-val').textContent = fmtNum(used);
+        row.querySelector('.sr-amt').textContent = '¥' + fmtMoney(used * price);
         updateSettleSummary();
       });
     });
-    updateSettleSummary();
+    $('fee_standard').value = orderState.feeStandard;
+    $('fee_headcount').value = orderState.feeHeadcount;
+    renderOtherFees();
+    renderBillingChips();
     renderPhotos('stPhotos', orderState.settlePhotos);
+    updateSettleSummary();
     openModal('settleModal');
+  }
+
+  function renderOtherFees() {
+    var box = $('fee_others');
+    if (!orderState.feeOthers.length) {
+      box.innerHTML = '<div class="oe-empty">暂无其他费用，可点“添加”增加服务费、纸巾、茶位费等</div>';
+      return;
+    }
+    box.innerHTML = orderState.feeOthers.map(function (f, i) {
+      return '<div class="other-row" data-idx="' + i + '">' +
+        '<input class="other-name field-input" placeholder="费用名称，如服务费" value="' + esc(f.name) + '">' +
+        '<input class="other-amt field-input" type="number" step="0.01" min="0" inputmode="decimal" placeholder="金额" value="' + (f.amount === 0 || f.amount === '' ? '' : f.amount) + '">' +
+        '<button type="button" class="other-del" title="移除">✕</button></div>';
+    }).join('');
+    Array.prototype.forEach.call(box.querySelectorAll('.other-row'), function (row) {
+      var idx = parseInt(row.getAttribute('data-idx'), 10);
+      var nameInput = row.querySelector('.other-name');
+      var amtInput = row.querySelector('.other-amt');
+      nameInput.addEventListener('input', function () {
+        orderState.feeOthers[idx].name = nameInput.value;
+      });
+      amtInput.addEventListener('input', function () {
+        orderState.feeOthers[idx].amount = amtInput.value;
+        updateSettleSummary();
+      });
+      row.querySelector('.other-del').addEventListener('click', function () {
+        orderState.feeOthers.splice(idx, 1);
+        renderOtherFees();
+        updateSettleSummary();
+      });
+    });
+  }
+
+  function renderBillingChips() {
+    Array.prototype.forEach.call($('fee_billingChips').querySelectorAll('.sel-chip'), function (b) {
+      b.classList.toggle('active', b.getAttribute('data-billing') === orderState.billingType);
+    });
   }
 
   function updateSettleSummary() {
     var o = orderState.settleOrder;
-    var totalOut = 0, totalRet = 0;
+    if (!o) return;
+    var totalOut = 0, totalRet = 0, wineFee = 0;
     o.items.forEach(function (i) {
       totalOut += i.out_qty;
-      totalRet += orderState.settleQty[i.id] || 0;
+      var ret = orderState.settleQty[i.id] || 0;
+      totalRet += ret;
+      wineFee += (i.out_qty - ret) * (Number(i.sale_price) || 0);
     });
-    $('settleSummary').innerHTML = '出库合计 ' + fmtNum(totalOut) + ' · 退回合计 ' + fmtNum(totalRet) +
-      ' · 本餐实用 <b>' + fmtNum(totalOut - totalRet) + '</b>';
+    var used = totalOut - totalRet;
+    var std = Number(orderState.feeStandard) || 0;
+    var hc = parseInt(orderState.feeHeadcount, 10) || 0;
+    var mealFee = std * hc;
+    var otherFee = 0;
+    orderState.feeOthers.forEach(function (f) { otherFee += Number(f.amount) || 0; });
+    var total = wineFee + mealFee + otherFee;
+    $('fee_mealTotal').textContent = '¥' + fmtMoney(mealFee);
+    $('fee_otherTotal').textContent = '¥' + fmtMoney(otherFee);
+    $('settleSummary').innerHTML =
+      '<div class="fee-line"><span>出库合计 ' + fmtNum(totalOut) + ' · 退回 ' + fmtNum(totalRet) + ' · 实用 ' + fmtNum(used) + '</span></div>' +
+      '<div class="fee-line"><span>酒水费用</span><b>¥' + fmtMoney(wineFee) + '</b></div>' +
+      '<div class="fee-line"><span>餐费</span><b>¥' + fmtMoney(mealFee) + '</b></div>' +
+      '<div class="fee-line"><span>其他费用</span><b>¥' + fmtMoney(otherFee) + '</b></div>' +
+      '<div class="fee-line total"><span>总费用</span><b>¥' + fmtMoney(total) + '</b></div>';
   }
 
   function confirmSettle() {
     var o = orderState.settleOrder;
+    if (!orderState.billingType) { toast('请选择结算类型：挂账 / 免单 / 内部'); return; }
+    var std = Number(orderState.feeStandard) || 0;
+    if (std < 0) { toast('餐标不能为负数'); return; }
+    var hc = parseInt(orderState.feeHeadcount, 10) || 0;
+    if (hc < 0) { toast('用餐人数不能为负数'); return; }
+    var others = [];
+    for (var i = 0; i < orderState.feeOthers.length; i++) {
+      var f = orderState.feeOthers[i];
+      var nm = String(f.name || '').trim();
+      var amtRaw = f.amount;
+      var amt = Number(amtRaw);
+      if (!nm && (amtRaw === '' || amtRaw === null || amtRaw === undefined || amt === 0)) continue;
+      if (!nm) { toast('第 ' + (i + 1) + ' 项其他费用未填名称'); return; }
+      if (!isFinite(amt) || amt < 0) { toast('第 ' + (i + 1) + ' 项其他费用金额无效'); return; }
+      others.push({ name: nm, amount: amt });
+    }
     var returns = o.items.map(function (i) {
       return { id: i.id, return_qty: orderState.settleQty[i.id] || 0 };
     });
-    api('/api/temp-orders/' + o.id + '/settle', {
+    api('/api/temp-orders/' + o.id + '/settlement', {
       method: 'POST',
-      body: { returns: returns, photos: orderState.settlePhotos }
+      body: {
+        returns: returns,
+        meal_standard: std,
+        headcount: hc,
+        other_fees: others,
+        billing_type: orderState.billingType,
+        photos: orderState.settlePhotos
+      }
     }).then(function () {
-        closeModal('settleModal');
-        toast('结算完成，库存已按实用量扣减');
-        loadOrders(); loadItems();
+      closeModal('settleModal');
+      toast('已提交审核，等待库管员核对');
+      loadOrders();
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  /* ---------- 审核结算（库管员 / 管理员） ---------- */
+  function openReview(order) {
+    orderState.reviewOrder = order;
+    var rows = order.items.map(function (i) {
+      var price = Number(i.sale_price || 0);
+      return '<tr>' +
+        '<td class="name">' + esc(i.item_name) + '</td>' +
+        '<td>' + fmtNum(i.out_qty) + '</td>' +
+        '<td>' + fmtNum(i.return_qty) + '</td>' +
+        '<td class="used">' + fmtNum(i.used_qty) + '</td>' +
+        '<td>' + fmtMoney(price) + '</td>' +
+        '<td>' + fmtMoney((i.used_qty || 0) * price) + '</td>' +
+      '</tr>';
+    }).join('');
+    var others = (order.other_fees || []).map(function (f) {
+      return esc(f.name) + ' ¥' + fmtMoney(f.amount);
+    }).join('、');
+    var html = '<div class="detail-head">' +
+      '<div class="dh-room">' + esc(order.room_name) + '</div>' +
+      '<div class="dh-grid">' +
+        '<div>日期：' + esc(order.bill_date) + '</div>' +
+        '<div>用餐单位：' + esc(order.meal_unit || '—') + '</div>' +
+        '<div>结算单号：' + esc(order.settle_no || '—') + '</div>' +
+        '<div>结算员：' + esc(order.cashier_name || '—') + '</div>' +
+        '<div>提交时间：' + esc(order.submitted_at || '—') + '</div>' +
+        '<div>结算类型：' + esc(order.billing_type || '—') + '</div>' +
+        (order.note ? '<div style="grid-column:1/-1">备注：' + esc(order.note) + '</div>' : '') +
+      '</div>' +
+      '<div class="dh-sign"><span>使用人签字：</span>' + signHtml(order) + '</div>' +
+      '</div>' +
+      '<div class="review-tip">请现场核对实物退回数量与下方三项数据是否一致：</div>' +
+      '<table class="detail-table"><thead><tr><th style="text-align:left">品名</th><th>出库数</th><th>退回数</th><th>实用量</th><th>售价</th><th>金额</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<div class="fee-card">' +
+        '<div class="fee-line"><span>酒水费用</span><b>¥' + fmtMoney(order.wine_fee) + '</b></div>' +
+        '<div class="fee-line"><span>餐费' + (order.headcount ? '（¥' + fmtMoney(order.meal_standard) + ' × ' + order.headcount + '人）' : '') + '</span><b>¥' + fmtMoney(order.meal_fee) + '</b></div>' +
+        '<div class="fee-line"><span>其他费用' + (others ? '（' + others + '）' : '') + '</span><b>¥' + fmtMoney(order.other_fee) + '</b></div>' +
+        '<div class="fee-line total"><span>总费用</span><b>¥' + fmtMoney(order.total_fee) + '</b></div>' +
+      '</div>';
+    if ((order.photos || []).length) {
+      html += '<div class="detail-photos-title">酒水照片</div>' + photoGridHtml(order.photos);
+    }
+    if ((order.settle_photos || []).length) {
+      html += '<div class="detail-photos-title">结算现场照片</div>' + photoGridHtml(order.settle_photos);
+    }
+    html += '<div class="form-row" style="margin-top:14px"><label>审核意见（驳回时必填）</label>' +
+      '<textarea id="rv_note" class="field-input" rows="2" placeholder="填写审核意见或驳回原因"></textarea></div>';
+    $('reviewBody').innerHTML = html;
+    openModal('reviewModal');
+  }
+
+  function submitReview(action) {
+    var o = orderState.reviewOrder;
+    if (!o) return;
+    var note = ($('rv_note').value || '').trim();
+    if (action === 'reject' && !note) { toast('请填写驳回原因'); return; }
+    if (action === 'approve') {
+      if (!confirm('确认审核通过？系统将按实际使用量扣减库存并生成出库流水，完成后单据锁定不可修改。')) return;
+    } else {
+      if (!confirm('确认驳回该结算单？单据将退回结算员修改。')) return;
+    }
+    api('/api/temp-orders/' + o.id + '/review', { method: 'POST', body: { action: action, note: note } })
+      .then(function () {
+        closeModal('reviewModal');
+        toast(action === 'approve' ? '审核通过，库存已按实用量扣减' : '已驳回，退回结算员修改');
+        loadOrders();
+        if (typeof loadItems === 'function') loadItems();
       }).catch(function (e) { toast(e.message); });
+  }
+
+  /* ---------- 结算单月报（管理员） ---------- */
+  function openReport() {
+    if (!IS_ADMIN) return;
+    var d = new Date();
+    var cur = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+    if (!$('reportMonth').value) $('reportMonth').value = cur;
+    loadReport($('reportMonth').value);
+    openModal('reportModal');
+  }
+
+  function loadReport(month) {
+    var box = $('reportBody');
+    box.innerHTML = '<div class="loading">加载中…</div>';
+    $('reportExport').href = '/api/reports/monthly/export?month=' + encodeURIComponent(month);
+    api('/api/reports/monthly?month=' + encodeURIComponent(month)).then(function (res) {
+      renderReport(res.report);
+    }).catch(function (e) { box.innerHTML = '<div class="empty-state">' + esc(e.message) + '</div>'; });
+  }
+
+  function reportTable(title, cols, rows) {
+    if (!rows.length) return '';
+    return '<div class="report-sec"><h3>' + title + '</h3>' +
+      '<table class="detail-table report-table"><thead><tr>' +
+      cols.map(function (c) { return '<th>' + c + '</th>'; }).join('') +
+      '</tr></thead><tbody>' +
+      rows.map(function (r) {
+        return '<tr>' + r.map(function (c, i) { return '<td' + (i === 0 ? ' class="name"' : '') + '>' + c + '</td>'; }).join('') + '</tr>';
+      }).join('') +
+      '</tbody></table></div>';
+  }
+
+  function renderReport(r) {
+    var box = $('reportBody');
+    var s = r.summary || {};
+    var html = '<div class="report-cards">' +
+      '<div class="report-card"><b>' + (s.completed_count || 0) + '</b><span>已完成单</span></div>' +
+      '<div class="report-card"><b>¥' + fmtMoney(s.wine_fee) + '</b><span>酒水费用</span></div>' +
+      '<div class="report-card"><b>¥' + fmtMoney(s.meal_fee) + '</b><span>餐费</span></div>' +
+      '<div class="report-card"><b>¥' + fmtMoney(s.other_fee) + '</b><span>其他费用</span></div>' +
+      '<div class="report-card total"><b>¥' + fmtMoney(s.total_fee) + '</b><span>总费用</span></div>' +
+      '</div>' +
+      '<div class="report-sub">' + esc(r.month) + ' · 待结算 ' + (s.open_count || 0) + ' · 待审核 ' + (s.pending_count || 0) + ' · 已驳回 ' + (s.rejected_count || 0) + '</div>';
+    if (!(r.orders || []).length) {
+      html += '<div class="empty-state"><p>本月暂无已完成结算单</p></div>';
+      box.innerHTML = html;
+      return;
+    }
+    html += reportTable('按厅房', ['厅房', '单数', '实用量', '总费用(¥)'],
+      (r.by_room || []).map(function (x) { return [esc(x.key), x.order_count, fmtNum(x.total_used), fmtMoney(x.total_fee)]; }));
+    html += reportTable('按用餐单位', ['用餐单位', '单数', '总费用(¥)'],
+      (r.by_meal_unit || []).map(function (x) { return [esc(x.key), x.order_count, fmtMoney(x.total_fee)]; }));
+    html += reportTable('按结算类型', ['结算类型', '单数', '总费用(¥)'],
+      (r.by_billing_type || []).map(function (x) { return [esc(x.key), x.order_count, fmtMoney(x.total_fee)]; }));
+    html += reportTable('酒水使用汇总', ['酒水', '分类', '实用量', '金额(¥)'],
+      (r.by_item || []).map(function (x) { return [esc(x.key), esc(x.category || '—'), fmtNum(x.qty) + (x.unit ? ' ' + esc(x.unit) : ''), fmtMoney(x.amount)]; }));
+    html += reportTable('每日汇总', ['日期', '单数', '实用量', '总费用(¥)'],
+      (r.daily || []).map(function (x) { return [esc(x.key), x.order_count, fmtNum(x.total_used), fmtMoney(x.total_fee)]; }));
+    html += reportTable('已完成单据', ['日期', '厅房', '用餐单位', '类型', '总费用(¥)'],
+      (r.orders || []).map(function (o) {
+        return [esc(o.bill_date) + '<div class="rep-sub">' + esc(o.settle_no || '') + '</div>', esc(o.room_name), esc(o.meal_unit || '—'), esc(o.billing_type || '—'), fmtMoney(o.total_fee)];
+      }));
+    box.innerHTML = html;
   }
 
   /* ---------- 事件绑定 ---------- */
@@ -1071,8 +1470,62 @@
     });
     $('oe_saveBtn').addEventListener('click', saveOrderEdit);
     $('oe_signClear').addEventListener('click', resetSign);
+    $('oe_mealUnit').addEventListener('input', function () { renderUnitChips(); });
     bindSignPad();
     $('settleConfirm').addEventListener('click', confirmSettle);
+
+    // 费用结算：餐标 / 人数 / 其他费用 / 结算类型
+    $('fee_standard').addEventListener('input', function () {
+      orderState.feeStandard = this.value === '' ? 0 : Number(this.value);
+      updateSettleSummary();
+    });
+    $('fee_headcount').addEventListener('input', function () {
+      orderState.feeHeadcount = parseInt(this.value, 10) || 0;
+      updateSettleSummary();
+    });
+    $('fee_addOther').addEventListener('click', function () {
+      if (orderState.feeOthers.length >= 20) { toast('最多添加 20 项其他费用'); return; }
+      orderState.feeOthers.push({ name: '', amount: '' });
+      renderOtherFees();
+      updateSettleSummary();
+    });
+    $('fee_billingChips').addEventListener('click', function (e) {
+      var chip = e.target && e.target.closest ? e.target.closest('.sel-chip') : null;
+      if (!chip) return;
+      orderState.billingType = chip.getAttribute('data-billing') || '';
+      renderBillingChips();
+    });
+
+    // 审核结算
+    $('reviewReject').addEventListener('click', function () { submitReview('reject'); });
+    $('reviewApprove').addEventListener('click', function () { submitReview('approve'); });
+
+    // 出库单筛选：日期 / 厅房
+    $('orderDateFilter').value = orderState.date || '';
+    $('orderDateFilter').addEventListener('change', function () {
+      orderState.date = this.value;
+      orderState.orders = [];
+      loadOrders();
+    });
+    $('orderRoomFilter').addEventListener('change', function () {
+      orderState.roomFilter = this.value;
+      orderState.orders = [];
+      loadOrders();
+    });
+    $('orderFilterClear').addEventListener('click', function () {
+      orderState.date = '';
+      orderState.roomFilter = '';
+      $('orderDateFilter').value = '';
+      $('orderRoomFilter').value = '';
+      orderState.orders = [];
+      loadOrders();
+    });
+
+    // 月报汇总
+    $('reportBtn').addEventListener('click', openReport);
+    $('reportMonth').addEventListener('change', function () {
+      if (this.value) loadReport(this.value);
+    });
 
     Array.prototype.forEach.call(document.querySelectorAll('[data-ostatus]'), function (b) {
       b.addEventListener('click', function () {
@@ -1119,5 +1572,10 @@
   /* ---------- 初始化 ---------- */
   renderUser();
   bind();
-  loadItems();
+  loadMeta();
+  if (IS_CASHIER) {
+    switchTab('orders');
+  } else {
+    loadItems();
+  }
 })();

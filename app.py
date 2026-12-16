@@ -5,6 +5,8 @@
 """
 import os
 import re
+import io
+import csv
 import json
 import gzip
 import uuid
@@ -15,7 +17,7 @@ from datetime import datetime
 from functools import wraps
 
 from flask import (
-    Flask, request, session, jsonify,
+    Flask, request, session, jsonify, Response,
     render_template, redirect, url_for, g, send_from_directory,
 )
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -200,6 +202,17 @@ def init_db():
             settle_photos TEXT NOT NULL DEFAULT '[]' -- 结算现场照片（JSON 数组）
         );
 
+        CREATE TABLE IF NOT EXISTS settlement_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            action TEXT NOT NULL,                   -- submit / resubmit / reject / approve
+            operator TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(order_id) REFERENCES temp_orders(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS temp_order_items (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             order_id INTEGER NOT NULL,
@@ -215,23 +228,45 @@ def init_db():
         );
         """
     )
-    # 旧库自动补列（升级不丢数据）
+    # 旧库自动补列（升级不丢数据）—— v3 字段
     existing_cols = [r[1] for r in db.execute("PRAGMA table_info(temp_orders)").fetchall()]
     for col, ddl in (
         ("signature", "TEXT NOT NULL DEFAULT ''"),
         ("photos", "TEXT NOT NULL DEFAULT '[]'"),
         ("settle_photos", "TEXT NOT NULL DEFAULT '[]'"),
+        # v4 字段：结算员 / 费用结算 / 审核 / 用餐单位
+        ("meal_unit", "TEXT NOT NULL DEFAULT ''"),
+        ("billing_type", "TEXT NOT NULL DEFAULT ''"),
+        ("meal_standard", "REAL NOT NULL DEFAULT 0"),
+        ("headcount", "INTEGER NOT NULL DEFAULT 0"),
+        ("other_fees", "TEXT NOT NULL DEFAULT '[]'"),
+        ("cashier_name", "TEXT NOT NULL DEFAULT ''"),
+        ("submitted_at", "TEXT"),
+        ("reviewed_by", "TEXT NOT NULL DEFAULT ''"),
+        ("reviewed_at", "TEXT"),
+        ("review_note", "TEXT NOT NULL DEFAULT ''"),
+        ("settle_no", "TEXT NOT NULL DEFAULT ''"),
+        ("wine_fee", "REAL NOT NULL DEFAULT 0"),
+        ("meal_fee", "REAL NOT NULL DEFAULT 0"),
+        ("other_fee", "REAL NOT NULL DEFAULT 0"),
+        ("total_fee", "REAL NOT NULL DEFAULT 0"),
     ):
         if col not in existing_cols:
             db.execute(f"ALTER TABLE temp_orders ADD COLUMN {col} {ddl}")
     tx_cols = [r[1] for r in db.execute("PRAGMA table_info(transactions)").fetchall()]
     if "photos" not in tx_cols:
         db.execute("ALTER TABLE transactions ADD COLUMN photos TEXT NOT NULL DEFAULT '[]'")
+    toi_cols = [r[1] for r in db.execute("PRAGMA table_info(temp_order_items)").fetchall()]
+    if "sale_price" not in toi_cols:
+        db.execute("ALTER TABLE temp_order_items ADD COLUMN sale_price REAL NOT NULL DEFAULT 0")
     # 常用查询索引
     db.execute("CREATE INDEX IF NOT EXISTS idx_toi_order ON temp_order_items(order_id)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_tx_id_desc ON transactions(id DESC)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_tdr_status ON transaction_delete_requests(status)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_tdr_tx ON transaction_delete_requests(transaction_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_to_status_date ON temp_orders(status, bill_date)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_sl_order ON settlement_logs(order_id)")
+    # 历史已结算旧单据保持 settled 状态（前端显示为「已完成」），不重复扣库、数据不变
     # 默认管理员账号：admin / admin123（首次登录后请修改密码）
     row = db.execute("SELECT COUNT(*) FROM users").fetchone()
     if row[0] == 0:
@@ -269,13 +304,49 @@ def admin_required(f):
 
 
 def staff_required(f):
-    """管理员或库管员可执行（出入库、临时出库单管理）。"""
+    """管理员或库管员可执行（出入库、临时出库单管理、结算审核）。"""
     @wraps(f)
     def decorated(*args, **kwargs):
         if "user_id" not in session:
             return jsonify({"ok": False, "error": "未登录"}), 401
         if session.get("role") not in ("admin", "keeper"):
             return jsonify({"ok": False, "error": "仅管理员或库管员可执行此操作"}), 403
+        return f(*args, **kwargs)
+    return decorated
+
+
+def non_cashier_required(f):
+    """结算员仅可访问出库单/结算模块，禁止读取库存、记录、统计等模块。"""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if "user_id" not in session:
+            return jsonify({"ok": False, "error": "未登录"}), 401
+        if session.get("role") == "cashier":
+            return jsonify({"ok": False, "error": "结算员无权访问该模块"}), 403
+        return f(*args, **kwargs)
+    return decorated
+
+
+def settle_required(f):
+    """费用结算录入：管理员或结算员。"""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if "user_id" not in session:
+            return jsonify({"ok": False, "error": "未登录"}), 401
+        if session.get("role") not in ("admin", "cashier"):
+            return jsonify({"ok": False, "error": "仅管理员或结算员可录入费用结算"}), 403
+        return f(*args, **kwargs)
+    return decorated
+
+
+def review_required(f):
+    """结算审核（核对数量、触发扣库）：管理员或库管员。"""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if "user_id" not in session:
+            return jsonify({"ok": False, "error": "未登录"}), 401
+        if session.get("role") not in ("admin", "keeper"):
+            return jsonify({"ok": False, "error": "仅管理员或库管员可审核结算"}), 403
         return f(*args, **kwargs)
     return decorated
 
@@ -393,7 +464,7 @@ def compute_stats(db):
 
 
 @app.get("/api/items")
-@login_required
+@non_cashier_required
 def api_list_items():
     db = get_db()
     keyword = (request.args.get("keyword") or "").strip()
@@ -567,7 +638,7 @@ def tx_to_dict(row, pending_ids=None):
 
 
 @app.get("/api/transactions")
-@login_required
+@non_cashier_required
 def api_transactions():
     db = get_db()
     limit = min(int(request.args.get("limit", 100)), 500)
@@ -692,7 +763,7 @@ def api_reject_delete_request(req_id):
 
 
 @app.get("/api/stats")
-@login_required
+@non_cashier_required
 def api_stats():
     db = get_db()
     return jsonify({"ok": True, "stats": compute_stats(db)})
@@ -718,7 +789,7 @@ def api_create_user():
         return jsonify({"ok": False, "error": "用户名不能为空"}), 400
     if len(password) < 6:
         return jsonify({"ok": False, "error": "密码至少 6 位"}), 400
-    if role not in ("admin", "keeper", "viewer"):
+    if role not in ("admin", "keeper", "cashier", "viewer"):
         role = "viewer"
     db = get_db()
     try:
@@ -797,15 +868,35 @@ def order_to_dict(order, db, with_items=True):
     d = dict(order)
     d["photos"] = parse_json_list(d.get("photos"))
     d["settle_photos"] = parse_json_list(d.get("settle_photos"))
+    d["other_fees"] = parse_json_list(d.get("other_fees"))
     d["signature"] = d.get("signature") or ""
+    for k in ("meal_unit", "billing_type", "cashier_name", "review_note", "settle_no"):
+        d[k] = d.get(k) or ""
+    for k in ("meal_standard", "wine_fee", "meal_fee", "other_fee", "total_fee"):
+        d[k] = round(float(d.get(k) or 0), 2)
+    d["headcount"] = int(d.get("headcount") or 0)
     if with_items:
         rows = db.execute(
-            "SELECT * FROM temp_order_items WHERE order_id = ? ORDER BY id", (order["id"],)
+            """SELECT t.*, COALESCE(i.sale_price, 0) AS cur_sale_price
+               FROM temp_order_items t LEFT JOIN items i ON i.id = t.item_id
+               WHERE t.order_id = ? ORDER BY t.id""",
+            (order["id"],),
         ).fetchall()
-        d["items"] = [dict(r) for r in rows]
-        d["item_count"] = len(rows)
-        d["total_out"] = round(sum(r["out_qty"] for r in rows), 2)
-        d["total_used"] = round(sum(r["used_qty"] for r in rows), 2)
+        items = []
+        for r in rows:
+            it = dict(r)
+            cur = it.pop("cur_sale_price", 0) or 0
+            # 已提交结算的用结算时快照售价；未结算的显示当前售价（仅售价，绝不返回进价）
+            if not it.get("sale_price"):
+                it["sale_price"] = round(float(cur), 2)
+            items.append(it)
+        d["items"] = items
+        d["item_count"] = len(items)
+        d["total_out"] = round(sum(r["out_qty"] for r in items), 2)
+        d["total_used"] = round(sum(r["used_qty"] for r in items), 2)
+        d["logs"] = [dict(r) for r in db.execute(
+            "SELECT * FROM settlement_logs WHERE order_id = ? ORDER BY id", (order["id"],)
+        ).fetchall()]
     return d
 
 
@@ -832,15 +923,38 @@ def parse_out_items(raw_items, db):
 def api_list_temp_orders():
     db = get_db()
     status = (request.args.get("status") or "").strip()
-    if status in ("open", "settled"):
-        rows = db.execute(
-            "SELECT * FROM temp_orders WHERE status = ? ORDER BY bill_date DESC, id DESC", (status,)
-        ).fetchall()
-    else:
-        rows = db.execute(
-            "SELECT * FROM temp_orders ORDER BY (status='open') DESC, bill_date DESC, id DESC"
-        ).fetchall()
+    date = (request.args.get("date") or "").strip()
+    room = (request.args.get("room") or "").strip()
+    sql = "SELECT * FROM temp_orders WHERE 1=1"
+    params = []
+    if status in ("open", "pending", "rejected", "settled"):
+        sql += " AND status = ?"
+        params.append(status)
+    if date:
+        sql += " AND bill_date = ?"
+        params.append(date)
+    if room:
+        sql += " AND room_name = ?"
+        params.append(room)
+    sql += " ORDER BY bill_date DESC, id DESC"
+    rows = db.execute(sql, params).fetchall()
     return jsonify({"ok": True, "orders": [order_to_dict(r, db) for r in rows]})
+
+
+@app.get("/api/temp-orders/meta")
+@login_required
+def api_temp_order_meta():
+    """出库单快捷选项：历史用餐单位、历史厅房（含自定义）。"""
+    db = get_db()
+    units = [r["meal_unit"] for r in db.execute(
+        """SELECT meal_unit, MAX(id) AS mid FROM temp_orders
+           WHERE meal_unit != '' GROUP BY meal_unit ORDER BY mid DESC LIMIT 20"""
+    ).fetchall()]
+    rooms = [r["room_name"] for r in db.execute(
+        """SELECT room_name, MAX(id) AS mid FROM temp_orders
+           WHERE room_name != '' GROUP BY room_name ORDER BY mid DESC LIMIT 30"""
+    ).fetchall()]
+    return jsonify({"ok": True, "meal_units": units, "rooms": rooms})
 
 
 @app.get("/api/temp-orders/<int:order_id>")
@@ -859,6 +973,7 @@ def api_create_temp_order():
     data = request.get_json(silent=True) or {}
     bill_date = str(data.get("bill_date") or "").strip()
     room_name = str(data.get("room_name") or "").strip()
+    meal_unit = str(data.get("meal_unit") or "").strip()[:40]
     note = str(data.get("note") or "").strip()
     if not bill_date or not room_name:
         return jsonify({"ok": False, "error": "用餐日期、厅房名为必填"}), 400
@@ -876,9 +991,9 @@ def api_create_temp_order():
     ts = now()
     cur = db.execute(
         """INSERT INTO temp_orders
-           (bill_date, user_name, room_name, status, note, operator, created_at, signature, photos)
-           VALUES (?, '', ?, 'open', ?, ?, ?, ?, ?)""",
-        (bill_date, room_name, note, session.get("username"), ts, signature, json.dumps(photos)),
+           (bill_date, user_name, room_name, meal_unit, status, note, operator, created_at, signature, photos)
+           VALUES (?, '', ?, ?, 'open', ?, ?, ?, ?, ?)""",
+        (bill_date, room_name, meal_unit, note, session.get("username"), ts, signature, json.dumps(photos)),
     )
     oid = cur.lastrowid
     for item_id, name, category, unit, out_qty in parsed:
@@ -905,6 +1020,7 @@ def api_update_temp_order(order_id):
     data = request.get_json(silent=True) or {}
     bill_date = str(data.get("bill_date") or order["bill_date"]).strip()
     room_name = str(data.get("room_name") or order["room_name"]).strip()
+    meal_unit = str(data.get("meal_unit") if "meal_unit" in data else (order["meal_unit"] or "")).strip()[:40]
     note = str(data.get("note") if "note" in data else order["note"]).strip()
     if not bill_date or not room_name:
         return jsonify({"ok": False, "error": "用餐日期、厅房名为必填"}), 400
@@ -934,8 +1050,8 @@ def api_update_temp_order(order_id):
                 (order_id, item_id, name, category, unit, out_qty),
             )
     db.execute(
-        "UPDATE temp_orders SET bill_date=?, room_name=?, note=?, signature=?, photos=? WHERE id=?",
-        (bill_date, room_name, note, signature, json.dumps(photos), order_id),
+        "UPDATE temp_orders SET bill_date=?, room_name=?, meal_unit=?, note=?, signature=?, photos=? WHERE id=?",
+        (bill_date, room_name, meal_unit, note, signature, json.dumps(photos), order_id),
     )
     db.commit()
     row = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
@@ -1032,6 +1148,332 @@ def api_settle_temp_order(order_id):
     db.commit()
     row = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
     return jsonify({"ok": True, "order": order_to_dict(row, db)})
+
+
+BILLING_TYPES = ("挂账", "免单", "内部")
+
+
+def parse_money(raw, label):
+    try:
+        v = float(raw if raw not in (None, "") else 0)
+    except (ValueError, TypeError):
+        raise ValueError(f"{label}必须是数字")
+    if v < 0:
+        raise ValueError(f"{label}不能为负数")
+    return round(v, 2)
+
+
+@app.post("/api/temp-orders/<int:order_id>/settlement")
+@settle_required
+def api_submit_settlement(order_id):
+    """结算员/管理员录入退回数量与费用，提交库管员审核（不扣库存）。"""
+    db = get_db()
+    order = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
+    if not order:
+        return jsonify({"ok": False, "error": "单据不存在"}), 404
+    if order["status"] not in ("open", "rejected"):
+        return jsonify({"ok": False, "error": "当前状态不可提交结算（仅待结算 / 已驳回单据可提交）"}), 400
+    data = request.get_json(silent=True) or {}
+    detail = {r["id"]: r for r in db.execute(
+        "SELECT * FROM temp_order_items WHERE order_id = ?", (order_id,)
+    ).fetchall()}
+    returns = data.get("returns") or []
+    if not isinstance(returns, list):
+        return jsonify({"ok": False, "error": "退回数据格式错误"}), 400
+    plans = []
+    covered = set()
+    for ret in returns:
+        try:
+            rid = int(ret.get("id"))
+        except (ValueError, TypeError):
+            return jsonify({"ok": False, "error": "退回数据格式错误"}), 400
+        if rid not in detail:
+            continue
+        r = detail[rid]
+        try:
+            return_qty = parse_int_qty(ret.get("return_qty", 0), "退回数量", minimum=0)
+        except ValueError as e:
+            return jsonify({"ok": False, "error": f"{r['item_name']}：{e}"}), 400
+        if return_qty > r["out_qty"]:
+            return jsonify({"ok": False, "error": f"{r['item_name']} 退回数量超过出库数量"}), 400
+        used = int(round(r["out_qty"] - return_qty))
+        plans.append((r, return_qty, used))
+        covered.add(rid)
+    # 未提交退回的明细按 0 退回（全部使用）处理
+    for rid, r in detail.items():
+        if rid not in covered:
+            plans.append((r, 0, int(round(r["out_qty"]))))
+
+    try:
+        meal_standard = parse_money(data.get("meal_standard"), "餐标")
+        headcount = parse_int_qty(data.get("headcount", 0), "用餐人数", minimum=0)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    billing_type = str(data.get("billing_type") or "").strip()
+    if billing_type not in BILLING_TYPES:
+        return jsonify({"ok": False, "error": "请选择结算类型：挂账 / 免单 / 内部"}), 400
+    raw_other = data.get("other_fees") or []
+    if not isinstance(raw_other, list) or len(raw_other) > 20:
+        return jsonify({"ok": False, "error": "其他费用数据格式错误"}), 400
+    other_fees = []
+    for item in raw_other:
+        if not isinstance(item, dict):
+            return jsonify({"ok": False, "error": "其他费用数据格式错误"}), 400
+        name = str(item.get("name") or "").strip()[:30]
+        if not name:
+            return jsonify({"ok": False, "error": "其他费用请填写名称"}), 400
+        try:
+            amount = parse_money(item.get("amount"), "其他费用金额")
+        except ValueError as e:
+            return jsonify({"ok": False, "error": str(e)}), 400
+        other_fees.append({"name": name, "amount": amount})
+    try:
+        settle_photos = parse_image_list(data.get("photos"), "sp", MAX_PHOTOS)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+
+    # 按售价核算酒水费用（仅读取售价，不读取进价）
+    wine_fee = 0.0
+    price_map = {}
+    for r, return_qty, used in plans:
+        price = 0.0
+        if r["item_id"] is not None:
+            it = db.execute("SELECT sale_price FROM items WHERE id = ?", (r["item_id"],)).fetchone()
+            if it:
+                price = float(it["sale_price"] or 0)
+        price_map[r["id"]] = round(price, 2)
+        wine_fee += used * price
+    wine_fee = round(wine_fee, 2)
+    meal_fee = round(meal_standard * headcount, 2)
+    other_fee = round(sum(o["amount"] for o in other_fees), 2)
+    total_fee = round(wine_fee + meal_fee + other_fee, 2)
+    settle_no = order["settle_no"] or f"JS{order['bill_date'].replace('-', '')}-{order_id:04d}"
+    ts = now()
+    for r, return_qty, used in plans:
+        db.execute(
+            "UPDATE temp_order_items SET return_qty=?, used_qty=?, sale_price=? WHERE id=?",
+            (return_qty, used, price_map.get(r["id"], 0), r["id"]),
+        )
+    db.execute(
+        """UPDATE temp_orders SET status='pending', settle_no=?, billing_type=?, meal_standard=?, headcount=?,
+               other_fees=?, cashier_name=?, submitted_at=?, reviewed_by='', reviewed_at=NULL, review_note='',
+               wine_fee=?, meal_fee=?, other_fee=?, total_fee=?, settle_photos=? WHERE id=?""",
+        (settle_no, billing_type, meal_standard, headcount,
+         json.dumps(other_fees, ensure_ascii=False), session.get("username"), ts,
+         wine_fee, meal_fee, other_fee, total_fee, json.dumps(settle_photos), order_id),
+    )
+    action = "resubmit" if order["status"] == "rejected" else "submit"
+    db.execute(
+        "INSERT INTO settlement_logs (order_id, action, operator, role, note, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (order_id, action, session.get("username"), session.get("role"),
+         f"提交结算，总费用 ¥{total_fee:g}", ts),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
+    return jsonify({"ok": True, "order": order_to_dict(row, db)})
+
+
+@app.post("/api/temp-orders/<int:order_id>/review")
+@review_required
+def api_review_settlement(order_id):
+    """库管员/管理员审核结算：通过则按实用量扣减库存并生成流水；驳回则退回结算员修改。"""
+    db = get_db()
+    order = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
+    if not order:
+        return jsonify({"ok": False, "error": "单据不存在"}), 404
+    if order["status"] != "pending":
+        return jsonify({"ok": False, "error": "该单据不在待审核状态"}), 400
+    data = request.get_json(silent=True) or {}
+    action = str(data.get("action") or "").strip()
+    note = str(data.get("note") or "").strip()[:300]
+    ts = now()
+    if action == "reject":
+        if not note:
+            return jsonify({"ok": False, "error": "请填写驳回原因"}), 400
+        db.execute(
+            "UPDATE temp_orders SET status='rejected', reviewed_by=?, reviewed_at=?, review_note=? WHERE id=?",
+            (session.get("username"), ts, note, order_id),
+        )
+        db.execute(
+            "INSERT INTO settlement_logs (order_id, action, operator, role, note, created_at) VALUES (?, 'reject', ?, ?, ?, ?)",
+            (order_id, session.get("username"), session.get("role"), note, ts),
+        )
+        db.commit()
+        row = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
+        return jsonify({"ok": True, "order": order_to_dict(row, db)})
+    if action != "approve":
+        return jsonify({"ok": False, "error": "审核操作必须是 approve 或 reject"}), 400
+
+    rows = db.execute("SELECT * FROM temp_order_items WHERE order_id = ? ORDER BY id", (order_id,)).fetchall()
+    need = {}
+    name_of = {}
+    for r in rows:
+        used = int(round(r["used_qty"] or 0))
+        if used > 0 and r["item_id"] is not None:
+            need[r["item_id"]] = need.get(r["item_id"], 0) + used
+            name_of[r["item_id"]] = r["item_name"]
+    for item_id, total_need in need.items():
+        cur = db.execute("SELECT quantity FROM items WHERE id = ?", (item_id,)).fetchone()
+        if cur and cur["quantity"] < total_need:
+            return jsonify({
+                "ok": False,
+                "error": f"{name_of[item_id]} 当前库存 {cur['quantity']:g} 不足扣减使用量 {total_need:g}，无法审核通过",
+            }), 400
+    settle_no = order["settle_no"] or f"JS{order['bill_date'].replace('-', '')}-{order_id:04d}"
+    tx_note = f"临时出库单结算-{order['room_name']}-{order['bill_date']}-{settle_no}"
+    for r in rows:
+        used = int(round(r["used_qty"] or 0))
+        if used > 0 and r["item_id"] is not None:
+            cur = db.execute("SELECT quantity FROM items WHERE id = ?", (r["item_id"],)).fetchone()
+            if cur:
+                before = cur["quantity"]
+                after = round(before - used, 2)
+                db.execute("UPDATE items SET quantity=?, updated_at=? WHERE id=?", (after, ts, r["item_id"]))
+                db.execute(
+                    """INSERT INTO transactions (item_id, item_name, type, quantity, before, after, note, operator, created_at)
+                       VALUES (?, ?, 'out', ?, ?, ?, ?, ?, ?)""",
+                    (r["item_id"], r["item_name"], used, before, after, tx_note,
+                     session.get("username"), ts),
+                )
+    db.execute(
+        """UPDATE temp_orders SET status='settled', settled_at=?, settle_no=?, reviewed_by=?,
+               reviewed_at=?, review_note=? WHERE id=?""",
+        (ts, settle_no, session.get("username"), ts, note, order_id),
+    )
+    db.execute(
+        "INSERT INTO settlement_logs (order_id, action, operator, role, note, created_at) VALUES (?, 'approve', ?, ?, ?, ?)",
+        (order_id, session.get("username"), session.get("role"),
+         note or "审核通过，已按实用量扣减库存", ts),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
+    return jsonify({"ok": True, "order": order_to_dict(row, db)})
+
+
+# ----------------------------- 结算单月报汇总（管理员） -----------------------------
+MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+def _month_orders(db, month):
+    return db.execute(
+        "SELECT * FROM temp_orders WHERE bill_date LIKE ? ORDER BY bill_date, id", (month + "%",)
+    ).fetchall()
+
+
+def _monthly_data(db, month):
+    rows = _month_orders(db, month)
+    counts = {"open": 0, "pending": 0, "rejected": 0, "settled": 0}
+    orders = []
+    by_room, by_unit, by_billing, by_item, daily = {}, {}, {}, {}, {}
+    summary = {"order_count": 0, "wine_fee": 0.0, "meal_fee": 0.0, "other_fee": 0.0,
+               "total_fee": 0.0, "total_used": 0.0}
+
+    def bump(bucket, key, wine, meal, other, total, used):
+        b = bucket.setdefault(key, {"key": key, "order_count": 0, "wine_fee": 0.0,
+                                    "meal_fee": 0.0, "other_fee": 0.0, "total_fee": 0.0, "total_used": 0.0})
+        b["order_count"] += 1
+        b["wine_fee"] = round(b["wine_fee"] + wine, 2)
+        b["meal_fee"] = round(b["meal_fee"] + meal, 2)
+        b["other_fee"] = round(b["other_fee"] + other, 2)
+        b["total_fee"] = round(b["total_fee"] + total, 2)
+        b["total_used"] = round(b["total_used"] + used, 2)
+
+    for row in rows:
+        st = row["status"]
+        if st in counts:
+            counts[st] += 1
+        if st != "settled":
+            continue
+        o = order_to_dict(row, db)
+        summary["order_count"] += 1
+        summary["wine_fee"] = round(summary["wine_fee"] + o["wine_fee"], 2)
+        summary["meal_fee"] = round(summary["meal_fee"] + o["meal_fee"], 2)
+        summary["other_fee"] = round(summary["other_fee"] + o["other_fee"], 2)
+        summary["total_fee"] = round(summary["total_fee"] + o["total_fee"], 2)
+        summary["total_used"] = round(summary["total_used"] + o["total_used"], 2)
+        bump(by_room, o["room_name"] or "未填写", o["wine_fee"], o["meal_fee"], o["other_fee"], o["total_fee"], o["total_used"])
+        bump(by_unit, o["meal_unit"] or "未填写", o["wine_fee"], o["meal_fee"], o["other_fee"], o["total_fee"], o["total_used"])
+        bump(by_billing, o["billing_type"] or "未填写", o["wine_fee"], o["meal_fee"], o["other_fee"], o["total_fee"], o["total_used"])
+        d = daily.setdefault(o["bill_date"], {"key": o["bill_date"], "order_count": 0, "total_fee": 0.0, "wine_fee": 0.0, "total_used": 0.0})
+        d["order_count"] += 1
+        d["total_fee"] = round(d["total_fee"] + o["total_fee"], 2)
+        d["wine_fee"] = round(d["wine_fee"] + o["wine_fee"], 2)
+        d["total_used"] = round(d["total_used"] + o["total_used"], 2)
+        for it in o["items"]:
+            used = float(it.get("used_qty") or 0)
+            if used <= 0:
+                continue
+            key = it["item_name"]
+            b = by_item.setdefault(key, {"key": key, "category": it.get("category") or "",
+                                         "unit": it.get("unit") or "", "qty": 0.0, "amount": 0.0})
+            b["qty"] = round(b["qty"] + used, 2)
+            b["amount"] = round(b["amount"] + used * float(it.get("sale_price") or 0), 2)
+        orders.append({
+            "id": o["id"], "bill_date": o["bill_date"], "room_name": o["room_name"],
+            "meal_unit": o["meal_unit"], "settle_no": o["settle_no"],
+            "billing_type": o["billing_type"], "wine_fee": o["wine_fee"],
+            "meal_fee": o["meal_fee"], "other_fee": o["other_fee"], "total_fee": o["total_fee"],
+            "total_used": o["total_used"], "cashier_name": o["cashier_name"],
+            "reviewed_by": o["reviewed_by"], "settled_at": o["settled_at"],
+        })
+
+    def as_list(bucket, sort_key="total_fee"):
+        return sorted(bucket.values(), key=lambda x: (-x[sort_key], str(x["key"])))
+
+    return {
+        "month": month,
+        "summary": dict(summary, open_count=counts["open"], pending_count=counts["pending"],
+                        rejected_count=counts["rejected"], completed_count=counts["settled"]),
+        "by_room": as_list(by_room),
+        "by_meal_unit": as_list(by_unit),
+        "by_billing_type": as_list(by_billing),
+        "by_item": sorted(by_item.values(), key=lambda x: (-x["amount"], x["key"])),
+        "daily": sorted(daily.values(), key=lambda x: x["key"]),
+        "orders": orders,
+    }
+
+
+@app.get("/api/reports/monthly")
+@admin_required
+def api_monthly_report():
+    month = (request.args.get("month") or datetime.now().strftime("%Y-%m")).strip()
+    if not MONTH_RE.match(month):
+        return jsonify({"ok": False, "error": "月份格式应为 YYYY-MM"}), 400
+    return jsonify({"ok": True, "report": _monthly_data(get_db(), month)})
+
+
+@app.get("/api/reports/monthly/export")
+@admin_required
+def api_monthly_report_export():
+    month = (request.args.get("month") or datetime.now().strftime("%Y-%m")).strip()
+    if not MONTH_RE.match(month):
+        return jsonify({"ok": False, "error": "月份格式应为 YYYY-MM"}), 400
+    db = get_db()
+    rows = db.execute(
+        "SELECT * FROM temp_orders WHERE bill_date LIKE ? AND status = 'settled' ORDER BY bill_date, id",
+        (month + "%",),
+    ).fetchall()
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["日期", "结算单号", "厅房", "用餐单位", "结算类型", "酒水", "单位", "出库数", "退回数",
+                "实用量", "售价", "酒水金额", "餐标(元/人)", "用餐人数", "餐费", "其他费用",
+                "总费用", "结算员", "审核人", "审核时间"])
+    for row in rows:
+        o = order_to_dict(row, db)
+        other_txt = "；".join(f"{x.get('name', '')} ¥{x.get('amount', 0):g}" for x in o["other_fees"])
+        for it in o["items"]:
+            used = float(it.get("used_qty") or 0)
+            price = float(it.get("sale_price") or 0)
+            w.writerow([o["bill_date"], o["settle_no"], o["room_name"], o["meal_unit"],
+                        o["billing_type"], it["item_name"], it.get("unit") or "",
+                        it["out_qty"], it["return_qty"], used, price, round(used * price, 2),
+                        o["meal_standard"], o["headcount"], o["meal_fee"], other_txt,
+                        o["total_fee"], o["cashier_name"], o["reviewed_by"], o["settled_at"] or ""])
+    data = "\ufeff" + out.getvalue()
+    return Response(
+        data, mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="settlement-report-{month}.csv"'},
+    )
 
 
 @app.delete("/api/temp-orders/<int:order_id>")

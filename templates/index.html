@@ -151,12 +151,22 @@
   <div class="page-panel" id="ordersPanel" style="display:none">
     <div class="panel-head">
       <h2 class="page-title">临时出库单</h2>
-      <button class="btn btn-primary btn-sm" id="newOrderBtn" style="display:none"><svg class="ico"><use href="#i-plus"></use></svg>新建单据</button>
+      <div class="panel-actions">
+        <button class="btn btn-ghost btn-sm" id="reportBtn" style="display:none">月报汇总</button>
+        <button class="btn btn-primary btn-sm" id="newOrderBtn" style="display:none"><svg class="ico"><use href="#i-plus"></use></svg>新建单据</button>
+      </div>
     </div>
-    <div class="order-filter segmented">
+    <div class="order-filter segmented seg-5">
       <button class="cat-chip active" data-ostatus="open">待结算</button>
-      <button class="cat-chip" data-ostatus="settled">已结算</button>
+      <button class="cat-chip" data-ostatus="pending">待审核</button>
+      <button class="cat-chip" data-ostatus="rejected">已驳回</button>
+      <button class="cat-chip" data-ostatus="settled">已完成</button>
       <button class="cat-chip" data-ostatus="all">全部</button>
+    </div>
+    <div class="order-filters">
+      <input type="date" id="orderDateFilter" class="field-input" title="按用餐日期筛选">
+      <select id="orderRoomFilter" class="field-input" title="按厅房筛选"><option value="">全部厅房</option></select>
+      <button type="button" class="btn btn-ghost btn-sm" id="orderFilterClear">清除</button>
     </div>
     <div class="order-list" id="orderList"></div>
   </div>
@@ -192,6 +202,12 @@
           <div class="chip-select" id="oe_roomChips"></div>
           <input id="oe_roomOther" class="field-input" placeholder="请输入厅房名" style="display:none;margin-top:8px">
         </div>
+        <div class="form-row">
+          <label>用餐单位</label>
+          <div class="chip-select" id="oe_unitChips" style="margin-bottom:8px"></div>
+          <input id="oe_mealUnit" class="field-input" list="oe_unitList" placeholder="如 某某局 / 某某公司（自动记录，下次可直接点选）">
+          <datalist id="oe_unitList"></datalist>
+        </div>
         <div class="form-row"><label>备注</label><input id="oe_note" class="field-input" placeholder="可选"></div>
         <div class="oe-items-head">
           <span>出库明细</span>
@@ -222,28 +238,91 @@
     </div>
   </div>
 
-  <!-- 结算弹窗 -->
+  <!-- 费用结算弹窗（结算员/管理员） -->
   <div class="modal" id="settleModal">
     <div class="modal-mask" data-close="settleModal"></div>
     <div class="modal-sheet modal-sheet-wide">
       <div class="modal-head">
         <span class="modal-grabber"></span>
-        <h2>结算清点</h2>
+        <h2 id="settleTitle">费用结算</h2>
         <button class="modal-close" data-close="settleModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
       </div>
       <div class="modal-body">
         <div class="settle-info" id="settleInfo"></div>
-        <p class="settle-tip">请填写每项的实际退回数量，系统自动计算本餐使用量并按使用量扣减库存。</p>
+        <p class="settle-tip" id="settleTip">请填写每项实际退回数量、餐费与其他费用，系统按售价自动核算；提交后由库管员审核并扣减库存。</p>
         <div class="settle-rows" id="settleRows"></div>
+        <div class="fee-block">
+          <div class="oe-label">餐费</div>
+          <div class="form-row-2">
+            <div><label>餐标（元/人）</label><input id="fee_standard" type="number" step="0.01" min="0" inputmode="decimal" class="field-input" value="0"></div>
+            <div><label>用餐人数</label><input id="fee_headcount" type="number" step="1" min="0" inputmode="numeric" class="field-input" value="0"></div>
+          </div>
+          <div class="fee-line"><span>餐费合计（餐标 × 人数）</span><b id="fee_mealTotal">¥0.00</b></div>
+        </div>
+        <div class="fee-block">
+          <div class="oe-items-head">
+            <span>其他费用</span>
+            <button type="button" class="btn btn-ghost btn-sm" id="fee_addOther"><svg class="ico"><use href="#i-plus"></use></svg>添加</button>
+          </div>
+          <div id="fee_others"></div>
+          <div class="fee-line"><span>其他费用合计</span><b id="fee_otherTotal">¥0.00</b></div>
+        </div>
+        <div class="fee-block">
+          <div class="oe-label">结算类型 <b class="req">*</b></div>
+          <div class="chip-select" id="fee_billingChips">
+            <button type="button" class="sel-chip" data-billing="挂账">挂账</button>
+            <button type="button" class="sel-chip" data-billing="免单">免单</button>
+            <button type="button" class="sel-chip" data-billing="内部">内部</button>
+          </div>
+        </div>
         <div class="oe-section">
-          <div class="oe-label">现场照片（留痕，可选）</div>
+          <div class="oe-label">结算现场照片（留痕，可选）</div>
           <div class="photo-grid" id="stPhotos"></div>
         </div>
         <div class="settle-summary" id="settleSummary"></div>
       </div>
       <div class="modal-foot">
         <button class="btn btn-ghost" data-close="settleModal">取消</button>
-        <button class="btn btn-primary" id="settleConfirm">确认结算</button>
+        <button class="btn btn-primary" id="settleConfirm">提交审核</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 审核结算弹窗（库管员/管理员） -->
+  <div class="modal" id="reviewModal">
+    <div class="modal-mask" data-close="reviewModal"></div>
+    <div class="modal-sheet modal-sheet-wide">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2>审核结算</h2>
+        <button class="modal-close" data-close="reviewModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body" id="reviewBody"></div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" id="reviewReject">驳回</button>
+        <button class="btn btn-primary" id="reviewApprove">审核通过并扣库</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 结算单月报（管理员） -->
+  <div class="modal" id="reportModal">
+    <div class="modal-mask" data-close="reportModal"></div>
+    <div class="modal-sheet modal-sheet-wide">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2>结算单月报</h2>
+        <button class="modal-close" data-close="reportModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="report-toolbar">
+          <input type="month" id="reportMonth" class="field-input">
+          <a class="btn btn-ghost btn-sm" id="reportExport" href="#" download>导出 CSV</a>
+        </div>
+        <div id="reportBody"><div class="loading">加载中…</div></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="reportModal">关闭</button>
       </div>
     </div>
   </div>
@@ -288,7 +367,7 @@
       <div class="add-user-row">
         <input id="newUsername" class="field-input" placeholder="用户名">
         <input id="newPassword" class="field-input" type="password" placeholder="密码(≥6位)">
-        <select id="newRole" class="field-input"><option value="viewer">只读成员</option><option value="keeper">库管员</option><option value="admin">管理员</option></select>
+        <select id="newRole" class="field-input"><option value="viewer">只读成员</option><option value="keeper">库管员</option><option value="cashier">结算员</option><option value="admin">管理员</option></select>
         <button class="btn btn-primary" id="addUserBtn">添加成员</button>
       </div>
     </div>
@@ -303,7 +382,7 @@
     <div class="settings-section">
       <button class="btn btn-ghost btn-block" id="logoutBtn">退出登录</button>
     </div>
-    <p class="version-note">酒水库存系统 · 局域网协同版</p>
+    <p class="version-note">酒水库存系统 v4 · 局域网协同版</p>
   </div>
 
   <!-- 提示 -->
