@@ -130,8 +130,6 @@ select.field-input {
 .login-form .field-label { margin-top: 16px; }
 .form-error { color: var(--danger); font-size: 13px; min-height: 20px; margin-top: 10px; text-align: center; }
 .login-form .btn-block { margin-top: 6px; height: 50px; font-size: 17px; border-radius: 15px; }
-.login-hint { font-size: 12.5px; color: var(--text-3); text-align: center; margin-top: 22px; line-height: 1.7; }
-.login-hint b { color: var(--text-2); font-weight: 600; }
 
 /* ===== Toast ===== */
 .toast {
