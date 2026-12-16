@@ -107,26 +107,40 @@
   }
 
   /* ---------- 统计 ---------- */
+  var lastStats = null;
   function applyStats(s) {
     if (!s) return;
+    lastStats = s;
     $('statSku').textContent = s.total_sku;
     $('statQty').textContent = fmtNum(s.total_qty);
-    $('statValue').textContent = '¥' + fmtNum(s.stock_value);
     $('statLow').textContent = s.low_count;
     $('statLowCard').classList.toggle('alert', s.low_count > 0);
-    // 临期 / 过期预警条
-    var banner = $('expireBanner');
+    if (!(s.expire_count > 0)) state.expireOnly = false;
+    updateExpireUI();
+  }
+  function updateExpireUI() {
+    var s = lastStats || {};
     var n = s.expire_count || 0;
-    if (n > 0) {
+    var card = $('statExpireCard');
+    $('statExpire').textContent = n;
+    card.classList.toggle('alert', n > 0);
+    card.classList.toggle('active', n > 0 && !!state.expireOnly);
+    var banner = $('expireBanner');
+    var expired = s.expired_count || 0;
+    if (n > 0 && expired > 0) {
       banner.style.display = 'flex';
       banner.classList.toggle('active', !!state.expireOnly);
-      banner.innerHTML = icon('clock') + '<span>临期 / 过期预警：' + n + ' 项' +
-        (s.expired_count ? '（已过期 ' + s.expired_count + ' 项）' : '') +
-        '，点击' + (state.expireOnly ? '查看全部' : '只看这些') + '</span>';
+      banner.innerHTML = icon('clock') + '<span>其中已过期 ' + expired + ' 项' +
+        (state.expireOnly ? ' · 点击查看全部' : ' · 点击只看临期 / 过期') + '</span>';
     } else {
       banner.style.display = 'none';
-      state.expireOnly = false;
     }
+  }
+  function toggleExpireOnly() {
+    if (!lastStats || !(lastStats.expire_count > 0)) return;
+    state.expireOnly = !state.expireOnly;
+    updateExpireUI();
+    renderList();
   }
   function loadStats() { /* 统计已随 /api/items 一并返回，无需单独请求 */ }
 
@@ -2018,11 +2032,8 @@
         renderItemPhoto();
       });
     });
-    $('expireBanner').addEventListener('click', function () {
-      state.expireOnly = !state.expireOnly;
-      this.classList.toggle('active', state.expireOnly);
-      renderList();
-    });
+    $('expireBanner').addEventListener('click', toggleExpireOnly);
+    $('statExpireCard').addEventListener('click', toggleExpireOnly);
     $('stNewBtn').addEventListener('click', openStCreate);
     $('stScopeChips').addEventListener('click', function (e) {
       var chip = e.target && e.target.closest ? e.target.closest('.sel-chip') : null;
