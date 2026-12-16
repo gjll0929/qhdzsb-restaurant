@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#F2F2F7">
+<title>登录 · 酒水库存</title>
+<link rel="stylesheet" href="/static/style.css?v={{ asset_ver }}">
+</head>
+<body class="login-body">
+  <div class="login-card">
+    <div class="login-brand">
+      <div class="brand-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 3h9l-1.2 7.2a3.3 3.3 0 0 1-6.6 0z"/><path d="M12 13.4V20M8.6 20h6.8"/></svg>
+      </div>
+      <h1>酒水库存</h1>
+      <p>局域网协同库存管理</p>
+    </div>
+    <form id="loginForm" class="login-form">
+      <label class="field-label" for="username">用户名</label>
+      <input type="text" id="username" class="field-input" placeholder="请输入用户名" autocomplete="username" autocapitalize="none" required>
+      <label class="field-label" for="password">密码</label>
+      <input type="password" id="password" class="field-input" placeholder="请输入密码" autocomplete="current-password" required>
+      <div id="err" class="form-error"></div>
+      <button type="submit" class="btn btn-primary btn-block" id="loginBtn">登 录</button>
+    </form>
+    <p class="login-hint">首次使用默认管理员账号 <b>admin / admin123</b>，登录后请及时修改密码</p>
+  </div>
+  <script src="/static/login.js?v={{ asset_ver }}"></script>
+</body>
+</html>

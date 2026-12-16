@@ -1,0 +1,148 @@
+/* ============================================================
+   酒水库存 · Apple / iOS 风格基础样式
+   ============================================================ */
+:root {
+  --bg: #F2F2F7;                       /* iOS systemGroupedBackground */
+  --card: #FFFFFF;
+  --fill: rgba(118, 118, 128, .12);    /* iOS systemFill */
+  --fill-2: rgba(118, 118, 128, .08);
+  --text: #000000;
+  --text-2: rgba(60, 60, 67, .72);
+  --text-3: rgba(60, 60, 67, .48);
+  --border: rgba(60, 60, 67, .18);
+  --separator: rgba(60, 60, 67, .14);
+  --primary: #007AFF;                  /* iOS systemBlue */
+  --primary-dark: #0062CC;
+  --primary-tint: rgba(0, 122, 255, .12);
+  --green: #34C759;
+  --orange: #FF9500;
+  --orange-tint: rgba(255, 149, 0, .14);
+  --warn-text: #C25E00;
+  --danger: #FF3B30;
+  --danger-tint: rgba(255, 59, 48, .12);
+  --low-bg: #FFFFFF;
+  --radius: 16px;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 6px 20px rgba(0, 0, 0, .05);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .05);
+  --ease-ios: cubic-bezier(.32, .72, 0, 1);
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; padding: 0; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+input, select, button, textarea { font-family: inherit; }
+button { -webkit-touch-callout: none; }
+svg.ico { width: 18px; height: 18px; flex: 0 0 auto; display: inline-block; vertical-align: -3px; }
+
+/* ===== 表单 ===== */
+.field-label { display: block; font-size: 13px; font-weight: 500; color: var(--text-2); margin: 16px 0 6px; }
+.field-input {
+  width: 100%;
+  height: 46px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 12px;
+  background: var(--fill);
+  color: var(--text);
+  font-size: 16px;               /* ≥16px 避免 iOS 聚焦放大页面 */
+  outline: none;
+  transition: background .18s ease, box-shadow .18s ease;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.field-input::placeholder { color: var(--text-3); }
+.field-input:focus { background: #fff; box-shadow: 0 0 0 3px rgba(0, 122, 255, .22), inset 0 0 0 1.5px var(--primary); }
+select.field-input {
+  background-image: url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%238E8E93' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  padding-right: 32px;
+}
+
+/* ===== 按钮 ===== */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  height: 46px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 14px;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform .12s ease, opacity .15s ease, background .15s ease;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.btn:active { transform: scale(.96); opacity: .82; }
+.btn:disabled { opacity: .45; }
+.btn-primary { background: var(--primary); color: #fff; }
+.btn-primary:active { background: var(--primary-dark); }
+.btn-ghost { background: var(--fill); color: var(--text); }
+.btn-danger { background: var(--danger-tint); color: var(--danger); }
+.btn-block { width: 100%; }
+.btn-sm { height: 34px; padding: 0 12px; border-radius: 11px; font-size: 14px; gap: 3px; }
+.btn-sm svg.ico { width: 15px; height: 15px; }
+
+/* ===== 登录页 ===== */
+.login-body {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 20px;
+  background:
+    radial-gradient(900px 520px at 15% -10%, #d6e8ff 0%, rgba(214, 232, 255, 0) 62%),
+    radial-gradient(820px 520px at 110% 110%, #e3e0ff 0%, rgba(227, 224, 255, 0) 58%),
+    #F2F2F7;
+}
+.login-card {
+  width: 100%;
+  max-width: 400px;
+  background: rgba(255, 255, 255, .82);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  backdrop-filter: saturate(180%) blur(24px);
+  border: 1px solid rgba(255, 255, 255, .7);
+  border-radius: 28px;
+  padding: 40px 28px 26px;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, .10), 0 2px 6px rgba(0, 0, 0, .04);
+  animation: loginIn .5s var(--ease-ios);
+}
+@keyframes loginIn { from { opacity: 0; transform: translateY(14px) scale(.98); } to { opacity: 1; transform: none; } }
+.login-brand { text-align: center; margin-bottom: 28px; }
+.brand-icon {
+  width: 72px; height: 72px; margin: 0 auto; border-radius: 20px;
+  display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(160deg, #3FA0FF 0%, #007AFF 55%, #0062CC 100%);
+  box-shadow: 0 10px 24px rgba(0, 122, 255, .32), inset 0 1px 0 rgba(255, 255, 255, .35);
+}
+.brand-icon svg { width: 38px; height: 38px; color: #fff; }
+.login-brand h1 { margin: 16px 0 4px; font-size: 26px; font-weight: 700; letter-spacing: .2px; }
+.login-brand p { margin: 0; color: var(--text-3); font-size: 14px; }
+.login-form .field-label { margin-top: 16px; }
+.form-error { color: var(--danger); font-size: 13px; min-height: 20px; margin-top: 10px; text-align: center; }
+.login-form .btn-block { margin-top: 6px; height: 50px; font-size: 17px; border-radius: 15px; }
+.login-hint { font-size: 12.5px; color: var(--text-3); text-align: center; margin-top: 22px; line-height: 1.7; }
+.login-hint b { color: var(--text-2); font-weight: 600; }
+
+/* ===== Toast ===== */
+.toast {
+  position: fixed; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom));
+  transform: translateX(-50%) translateY(16px) scale(.96);
+  background: rgba(28, 28, 30, .88);
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+  color: #fff; padding: 11px 20px; border-radius: 24px;
+  font-size: 14px; font-weight: 500;
+  opacity: 0; pointer-events: none; transition: all .28s var(--ease-ios); z-index: 200;
+  max-width: 84vw; text-align: center;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+}
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }

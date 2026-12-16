@@ -1,0 +1,1076 @@
+# -*- coding: utf-8 -*-
+"""酒水库存系统 - Flask + SQLite 后端。
+
+局域网内多人使用，管理员可编辑，普通成员只读。
+"""
+import os
+import re
+import json
+import gzip
+import uuid
+import base64
+import sqlite3
+import secrets
+from datetime import datetime
+from functools import wraps
+
+from flask import (
+    Flask, request, session, jsonify,
+    render_template, redirect, url_for, g, send_from_directory,
+)
+from werkzeug.security import generate_password_hash, check_password_hash
+
+BASE_DIR = os.path.abspath(os.path.dirname(__file__))
+DATA_DIR = os.path.join(BASE_DIR, "data")
+DB_PATH = os.path.join(DATA_DIR, "stock.db")
+SECRET_PATH = os.path.join(DATA_DIR, "secret_key")
+UPLOAD_DIR = os.path.join(DATA_DIR, "uploads")   # 签字/照片留痕存放目录（随 data 卷持久化）
+
+os.makedirs(DATA_DIR, exist_ok=True)
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+app = Flask(__name__, static_folder="static", template_folder="templates")
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024   # 单次提交上限，防止图片过大
+app.json.ensure_ascii = False                         # JSON 中文直出，响应更小更快
+app.json.compact = True
+
+# 静态资源版本号：文件一改自动变化，浏览器可放心长缓存
+def asset_version():
+    ver = 0
+    static_dir = os.path.join(BASE_DIR, "static")
+    try:
+        for f in os.listdir(static_dir):
+            try:
+                ver = max(ver, int(os.path.getmtime(os.path.join(static_dir, f)) * 1000))
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return str(ver)
+
+
+# 密码哈希用轻量但安全的 PBKDF2，比默认 scrypt 在 NAS 弱 CPU 上快很多；
+# 旧哈希仍可正常登录，登录成功时自动升级为新格式。
+PASSWORD_METHOD = "pbkdf2:sha256:120000"
+
+
+def hash_password(pw):
+    return generate_password_hash(pw, method=PASSWORD_METHOD)
+
+
+@app.after_request
+def optimize_response(resp):
+    """静态长缓存 + 文本/JSON gzip 压缩，减少手机端加载时间。"""
+    path = request.path
+    if path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store"
+    elif path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "public, max-age=604800"
+    elif path.startswith("/uploads/"):
+        resp.headers["Cache-Control"] = "private, max-age=2592000"
+    elif not path.startswith("/"):
+        pass
+    if "Accept-Encoding" in request.headers and "gzip" in request.headers.get("Accept-Encoding", ""):
+        if resp.status_code == 200 and resp.mimetype in (
+            "text/html", "text/css", "application/javascript", "text/javascript",
+            "application/json", "image/svg+xml",
+        ):
+            if resp.direct_passthrough:
+                resp.direct_passthrough = False
+            data = resp.get_data()
+            if len(data) > 600:
+                resp.set_data(gzip.compress(data, 6))
+                resp.headers["Content-Encoding"] = "gzip"
+                resp.headers["Content-Length"] = str(len(resp.get_data()))
+                resp.headers["Vary"] = "Accept-Encoding"
+    return resp
+
+
+@app.errorhandler(413)
+def too_large(e):
+    return jsonify({"ok": False, "error": "上传内容过大，请减少照片数量后重试"}), 413
+
+
+def load_or_create_secret():
+    """持久化 secret_key，保证重启后登录态不失效。"""
+    if os.path.exists(SECRET_PATH):
+        with open(SECRET_PATH, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    key = secrets.token_hex(32)
+    with open(SECRET_PATH, "w", encoding="utf-8") as f:
+        f.write(key)
+    return key
+
+
+app.secret_key = os.environ.get("APP_SECRET_KEY") or load_or_create_secret()
+
+# 常见分类，供前端下拉框使用（也可自由输入）
+DEFAULT_CATEGORIES = ["白酒", "红酒", "啤酒", "洋酒", "饮料", "烟", "其他"]
+
+
+# ----------------------------- 数据库 -----------------------------
+def get_db():
+    if "db" not in g:
+        g.db = sqlite3.connect(DB_PATH, timeout=10)
+        g.db.row_factory = sqlite3.Row
+        g.db.execute("PRAGMA foreign_keys = ON")
+        g.db.execute("PRAGMA synchronous = NORMAL")
+        g.db.execute("PRAGMA busy_timeout = 5000")
+    return g.db
+
+
+@app.teardown_appcontext
+def close_db(exc=None):
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()
+
+
+def init_db():
+    db = sqlite3.connect(DB_PATH)
+    db.execute("PRAGMA foreign_keys = ON")
+    try:
+        db.execute("PRAGMA journal_mode = WAL")   # 并发读写更顺滑
+    except sqlite3.DatabaseError:
+        pass
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'viewer',   -- admin / viewer
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT '其他',
+            spec TEXT NOT NULL DEFAULT '',          -- 规格，如 500ml
+            unit TEXT NOT NULL DEFAULT '瓶',        -- 单位，如 瓶/箱
+            quantity REAL NOT NULL DEFAULT 0,       -- 当前数量
+            purchase_price REAL NOT NULL DEFAULT 0, -- 进价
+            sale_price REAL NOT NULL DEFAULT 0,     -- 售价
+            location TEXT NOT NULL DEFAULT '',      -- 存放位置
+            low_stock_threshold REAL NOT NULL DEFAULT 5, -- 低库存阈值
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_id INTEGER,
+            item_name TEXT NOT NULL,
+            type TEXT NOT NULL,                     -- in / out
+            quantity REAL NOT NULL,                 -- 变动数量（正数）
+            before REAL NOT NULL,
+            after REAL NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            operator TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            photos TEXT NOT NULL DEFAULT '[]',      -- 入库留痕照片（JSON 数组）
+            FOREIGN KEY(item_id) REFERENCES items(id) ON DELETE SET NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS transaction_delete_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            transaction_id INTEGER NOT NULL,        -- 申请删除的记录 id
+            requester TEXT NOT NULL,                -- 提交申请的库管员
+            requester_id INTEGER,
+            reason TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending', -- pending / approved / rejected
+            created_at TEXT NOT NULL,
+            reviewed_by TEXT,
+            reviewed_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS temp_orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            bill_date TEXT NOT NULL,                -- 用餐日期
+            user_name TEXT NOT NULL DEFAULT '',     -- 使用人（旧版文字字段，新版以签字为准）
+            room_name TEXT NOT NULL,                -- 厅房名
+            status TEXT NOT NULL DEFAULT 'open',    -- open 待结算 / settled 已结算
+            note TEXT NOT NULL DEFAULT '',
+            operator TEXT NOT NULL,                 -- 开单人
+            created_at TEXT NOT NULL,
+            settled_at TEXT,
+            signature TEXT NOT NULL DEFAULT '',     -- 使用人签字图片地址
+            photos TEXT NOT NULL DEFAULT '[]',      -- 酒水照片（JSON 数组）
+            settle_photos TEXT NOT NULL DEFAULT '[]' -- 结算现场照片（JSON 数组）
+        );
+
+        CREATE TABLE IF NOT EXISTS temp_order_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            item_id INTEGER,
+            item_name TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT '',
+            unit TEXT NOT NULL DEFAULT '瓶',
+            out_qty REAL NOT NULL,                  -- 出库数量
+            return_qty REAL NOT NULL DEFAULT 0,     -- 退回数量（结算时填）
+            used_qty REAL NOT NULL DEFAULT 0,       -- 实际使用量 = 出库 - 退回
+            FOREIGN KEY(order_id) REFERENCES temp_orders(id) ON DELETE CASCADE,
+            FOREIGN KEY(item_id) REFERENCES items(id) ON DELETE SET NULL
+        );
+        """
+    )
+    # 旧库自动补列（升级不丢数据）
+    existing_cols = [r[1] for r in db.execute("PRAGMA table_info(temp_orders)").fetchall()]
+    for col, ddl in (
+        ("signature", "TEXT NOT NULL DEFAULT ''"),
+        ("photos", "TEXT NOT NULL DEFAULT '[]'"),
+        ("settle_photos", "TEXT NOT NULL DEFAULT '[]'"),
+    ):
+        if col not in existing_cols:
+            db.execute(f"ALTER TABLE temp_orders ADD COLUMN {col} {ddl}")
+    tx_cols = [r[1] for r in db.execute("PRAGMA table_info(transactions)").fetchall()]
+    if "photos" not in tx_cols:
+        db.execute("ALTER TABLE transactions ADD COLUMN photos TEXT NOT NULL DEFAULT '[]'")
+    # 常用查询索引
+    db.execute("CREATE INDEX IF NOT EXISTS idx_toi_order ON temp_order_items(order_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tx_id_desc ON transactions(id DESC)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tdr_status ON transaction_delete_requests(status)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tdr_tx ON transaction_delete_requests(transaction_id)")
+    # 默认管理员账号：admin / admin123（首次登录后请修改密码）
+    row = db.execute("SELECT COUNT(*) FROM users").fetchone()
+    if row[0] == 0:
+        db.execute(
+            "INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)",
+            ("admin", hash_password("admin123"), "admin", now()),
+        )
+    db.commit()
+    db.close()
+
+
+def now():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+# ----------------------------- 鉴权 -----------------------------
+def login_required(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if "user_id" not in session:
+            return jsonify({"ok": False, "error": "未登录"}), 401
+        return f(*args, **kwargs)
+    return decorated
+
+
+def admin_required(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if "user_id" not in session:
+            return jsonify({"ok": False, "error": "未登录"}), 401
+        if session.get("role") != "admin":
+            return jsonify({"ok": False, "error": "仅管理员可执行此操作"}), 403
+        return f(*args, **kwargs)
+    return decorated
+
+
+def staff_required(f):
+    """管理员或库管员可执行（出入库、临时出库单管理）。"""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if "user_id" not in session:
+            return jsonify({"ok": False, "error": "未登录"}), 401
+        if session.get("role") not in ("admin", "keeper"):
+            return jsonify({"ok": False, "error": "仅管理员或库管员可执行此操作"}), 403
+        return f(*args, **kwargs)
+    return decorated
+
+
+def current_user():
+    return {"id": session.get("user_id"), "username": session.get("username"), "role": session.get("role")}
+
+
+# ----------------------------- 页面 -----------------------------
+@app.route("/")
+def index():
+    if "user_id" not in session:
+        return redirect(url_for("login_page"))
+    return render_template(
+        "index.html",
+        user=current_user(),
+        categories=DEFAULT_CATEGORIES,
+        asset_ver=asset_version(),
+    )
+
+
+@app.route("/login")
+def login_page():
+    if "user_id" in session:
+        return redirect(url_for("index"))
+    return render_template("login.html", asset_ver=asset_version())
+
+
+# ----------------------------- 认证 API -----------------------------
+@app.post("/api/login")
+def api_login():
+    data = request.get_json(silent=True) or {}
+    username = (data.get("username") or "").strip()
+    password = data.get("password") or ""
+    db = get_db()
+    row = db.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+    if not row or not check_password_hash(row["password_hash"], password):
+        return jsonify({"ok": False, "error": "用户名或密码错误"}), 401
+    # 旧密码哈希透明升级为更快的 PBKDF2，下次登录更快
+    if not row["password_hash"].startswith(PASSWORD_METHOD):
+        try:
+            db.execute("UPDATE users SET password_hash = ? WHERE id = ?",
+                       (hash_password(password), row["id"]))
+            db.commit()
+        except sqlite3.DatabaseError:
+            db.rollback()
+    session.clear()
+    session["user_id"] = row["id"]
+    session["username"] = row["username"]
+    session["role"] = row["role"]
+    return jsonify({"ok": True, "user": current_user()})
+
+
+@app.post("/api/logout")
+def api_logout():
+    session.clear()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/me")
+@login_required
+def api_me():
+    return jsonify({"ok": True, "user": current_user()})
+
+
+@app.post("/api/change-password")
+@login_required
+def api_change_password():
+    data = request.get_json(silent=True) or {}
+    old = data.get("old_password") or ""
+    new = data.get("new_password") or ""
+    if len(new) < 6:
+        return jsonify({"ok": False, "error": "新密码至少 6 位"}), 400
+    db = get_db()
+    row = db.execute("SELECT * FROM users WHERE id = ?", (session["user_id"],)).fetchone()
+    if not row or not check_password_hash(row["password_hash"], old):
+        return jsonify({"ok": False, "error": "原密码错误"}), 400
+    db.execute(
+        "UPDATE users SET password_hash = ? WHERE id = ?",
+        (hash_password(new), session["user_id"]),
+    )
+    db.commit()
+    return jsonify({"ok": True})
+
+
+# ----------------------------- 库存 API -----------------------------
+def row_to_item(r):
+    d = dict(r)
+    d["low"] = d["quantity"] <= d["low_stock_threshold"]
+    d["stock_value"] = round(d["quantity"] * d["purchase_price"], 2)
+    return d
+
+
+def compute_stats(db):
+    items = db.execute("SELECT * FROM items").fetchall()
+    total_qty = 0.0
+    stock_value = 0.0
+    low_count = 0
+    categories = {}
+    for r in items:
+        q = r["quantity"]
+        total_qty += q
+        stock_value += q * r["purchase_price"]
+        if q <= r["low_stock_threshold"]:
+            low_count += 1
+        categories[r["category"]] = categories.get(r["category"], 0) + 1
+    return {
+        "total_sku": len(items),
+        "total_qty": round(total_qty, 2),
+        "stock_value": round(stock_value, 2),
+        "low_count": low_count,
+        "category_count": len(categories),
+        "categories": categories,
+    }
+
+
+@app.get("/api/items")
+@login_required
+def api_list_items():
+    db = get_db()
+    keyword = (request.args.get("keyword") or "").strip()
+    category = (request.args.get("category") or "").strip()
+    sql = "SELECT * FROM items WHERE 1=1"
+    params = []
+    if keyword:
+        sql += " AND (name LIKE ? OR spec LIKE ? OR location LIKE ?)"
+        like = f"%{keyword}%"
+        params += [like, like, like]
+    if category:
+        sql += " AND category = ?"
+        params.append(category)
+    # 低库存项排在前面，便于优先关注
+    sql += " ORDER BY (quantity <= low_stock_threshold) DESC, category, name"
+    rows = db.execute(sql, params).fetchall()
+    items = [row_to_item(r) for r in rows]
+    # 顺带返回全量统计，前端首屏一次请求搞定
+    return jsonify({"ok": True, "items": items, "stats": compute_stats(db)})
+
+
+def parse_int_qty(raw, label="数量", minimum=1):
+    """数量类字段统一要求整数（库存/入库/出库/退回数量）。"""
+    if raw in (None, ""):
+        v = 0.0
+    else:
+        try:
+            v = float(raw)
+        except (ValueError, TypeError):
+            raise ValueError(f"{label}必须是数字")
+    if v != int(v):
+        raise ValueError(f"{label}必须为整数")
+    v = int(v)
+    if v < minimum:
+        raise ValueError(f"{label}不能小于 {minimum}" if minimum > 0 else f"{label}不能为负数")
+    return v
+
+
+def validate_item_data(data, partial=False):
+    """校验并返回字段字典，失败抛 ValueError。"""
+    fields = {}
+    text_fields = ["name", "category", "spec", "unit", "location"]
+    for k in text_fields:
+        if not partial or k in data:
+            v = str(data.get(k, "") or "").strip()
+            if k == "name" and not v:
+                raise ValueError("名称不能为空")
+            fields[k] = v
+    # 数量、低库存阈值必须为整数
+    int_labels = {"quantity": "当前数量", "low_stock_threshold": "低库存阈值"}
+    for k, label in int_labels.items():
+        if not partial or k in data:
+            fields[k] = parse_int_qty(data.get(k, 0), label, minimum=0)
+    # 价格允许小数
+    for k, label in (("purchase_price", "进价"), ("sale_price", "售价")):
+        if not partial or k in data:
+            raw = data.get(k, 0)
+            try:
+                v = float(raw if raw not in (None, "") else 0)
+            except (ValueError, TypeError):
+                raise ValueError(f"{label} 必须是数字")
+            if v < 0:
+                raise ValueError(f"{label}不能为负数")
+            fields[k] = v
+    return fields
+
+
+@app.post("/api/items")
+@admin_required
+def api_create_item():
+    data = request.get_json(silent=True) or {}
+    try:
+        f = validate_item_data(data)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    db = get_db()
+    ts = now()
+    cur = db.execute(
+        """INSERT INTO items
+           (name, category, spec, unit, quantity, purchase_price, sale_price, location, low_stock_threshold, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (f["name"], f["category"], f["spec"], f["unit"], f["quantity"],
+         f["purchase_price"], f["sale_price"], f["location"], f["low_stock_threshold"], ts, ts),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM items WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return jsonify({"ok": True, "item": row_to_item(row)})
+
+
+@app.put("/api/items/<int:item_id>")
+@admin_required
+def api_update_item(item_id):
+    data = request.get_json(silent=True) or {}
+    try:
+        f = validate_item_data(data, partial=True)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    db = get_db()
+    row = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+    if not row:
+        return jsonify({"ok": False, "error": "条目不存在"}), 404
+    merged = dict(row)
+    merged.update(f)
+    db.execute(
+        """UPDATE items SET name=?, category=?, spec=?, unit=?, quantity=?, purchase_price=?,
+           sale_price=?, location=?, low_stock_threshold=?, updated_at=? WHERE id=?""",
+        (merged["name"], merged["category"], merged["spec"], merged["unit"], merged["quantity"],
+         merged["purchase_price"], merged["sale_price"], merged["location"],
+         merged["low_stock_threshold"], now(), item_id),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+    return jsonify({"ok": True, "item": row_to_item(row)})
+
+
+@app.delete("/api/items/<int:item_id>")
+@admin_required
+def api_delete_item(item_id):
+    db = get_db()
+    row = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+    if not row:
+        return jsonify({"ok": False, "error": "条目不存在"}), 404
+    db.execute("DELETE FROM items WHERE id = ?", (item_id,))
+    db.commit()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/items/<int:item_id>/stock")
+@staff_required
+def api_stock_change(item_id):
+    """入库（管理员/库管员）。出库一律走临时出库单，不在此接口开放。"""
+    data = request.get_json(silent=True) or {}
+    kind = data.get("type")
+    if kind == "out":
+        return jsonify({"ok": False, "error": "出库请通过「临时出库单」办理"}), 400
+    if kind != "in":
+        return jsonify({"ok": False, "error": "类型必须是 in"}), 400
+    try:
+        qty = parse_int_qty(data.get("quantity"), "入库数量", minimum=1)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    note = str(data.get("note") or "").strip()
+    db = get_db()
+    row = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+    if not row:
+        return jsonify({"ok": False, "error": "条目不存在"}), 404
+    try:
+        photos = parse_image_list(data.get("photos"), "in", MAX_PHOTOS)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    before = row["quantity"]
+    after = before + qty
+    ts = now()
+    db.execute("UPDATE items SET quantity = ?, updated_at = ? WHERE id = ?", (after, ts, item_id))
+    db.execute(
+        """INSERT INTO transactions (item_id, item_name, type, quantity, before, after, note, operator, created_at, photos)
+           VALUES (?, ?, 'in', ?, ?, ?, ?, ?, ?, ?)""",
+        (item_id, row["name"], qty, before, after, note, session.get("username"), ts, json.dumps(photos)),
+    )
+    db.commit()
+    newrow = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+    return jsonify({"ok": True, "item": row_to_item(newrow)})
+
+
+# ----------------------------- 记录 / 统计 -----------------------------
+def tx_to_dict(row, pending_ids=None):
+    d = dict(row)
+    d["photos"] = parse_json_list(d.get("photos"))
+    d["pending_delete"] = bool(pending_ids and d["id"] in pending_ids)
+    return d
+
+
+@app.get("/api/transactions")
+@login_required
+def api_transactions():
+    db = get_db()
+    limit = min(int(request.args.get("limit", 100)), 500)
+    rows = db.execute("SELECT * FROM transactions ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    pending = {r["transaction_id"] for r in db.execute(
+        "SELECT DISTINCT transaction_id FROM transaction_delete_requests WHERE status = 'pending'"
+    ).fetchall()}
+    return jsonify({"ok": True, "transactions": [tx_to_dict(r, pending) for r in rows]})
+
+
+@app.delete("/api/transactions/<int:tx_id>")
+@admin_required
+def api_delete_transaction(tx_id):
+    """管理员直接删除单条记录（仅清记录，不回滚库存）。"""
+    db = get_db()
+    row = db.execute("SELECT id FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+    if not row:
+        return jsonify({"ok": False, "error": "记录不存在或已被清理"}), 404
+    db.execute("DELETE FROM transaction_delete_requests WHERE transaction_id = ? AND status = 'pending'", (tx_id,))
+    db.execute("DELETE FROM transactions WHERE id = ?", (tx_id,))
+    db.commit()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/transactions/clear")
+@admin_required
+def api_clear_transactions():
+    """管理员清空全部出入库记录，必须再次输入本人密码确认。"""
+    data = request.get_json(silent=True) or {}
+    password = data.get("password") or ""
+    db = get_db()
+    row = db.execute("SELECT * FROM users WHERE id = ?", (session["user_id"],)).fetchone()
+    if not row or not check_password_hash(row["password_hash"], password):
+        return jsonify({"ok": False, "error": "密码错误，未执行清理"}), 400
+    count = db.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
+    db.execute("DELETE FROM transaction_delete_requests WHERE status = 'pending'")
+    db.execute("DELETE FROM transactions")
+    db.commit()
+    return jsonify({"ok": True, "deleted": count})
+
+
+# 库管员删除记录需提交管理员审批
+@app.post("/api/transaction-delete-requests")
+@login_required
+def api_create_delete_request():
+    if session.get("role") == "admin":
+        return jsonify({"ok": False, "error": "管理员可直接删除记录，无需提交审批"}), 400
+    if session.get("role") != "keeper":
+        return jsonify({"ok": False, "error": "仅库管员可提交删除申请"}), 403
+    data = request.get_json(silent=True) or {}
+    try:
+        tx_id = int(data.get("transaction_id"))
+    except (ValueError, TypeError):
+        return jsonify({"ok": False, "error": "记录参数错误"}), 400
+    reason = str(data.get("reason") or "").strip()[:200]
+    db = get_db()
+    tx = db.execute("SELECT id FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+    if not tx:
+        return jsonify({"ok": False, "error": "记录不存在或已被清理"}), 404
+    dup = db.execute(
+        "SELECT id FROM transaction_delete_requests WHERE transaction_id = ? AND status = 'pending'",
+        (tx_id,),
+    ).fetchone()
+    if dup:
+        return jsonify({"ok": False, "error": "该记录已在审批中，请等待管理员处理"}), 400
+    db.execute(
+        """INSERT INTO transaction_delete_requests (transaction_id, requester, requester_id, reason, status, created_at)
+           VALUES (?, ?, ?, ?, 'pending', ?)""",
+        (tx_id, session.get("username"), session.get("user_id"), reason, now()),
+    )
+    db.commit()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/transaction-delete-requests")
+@admin_required
+def api_list_delete_requests():
+    db = get_db()
+    rows = db.execute(
+        """SELECT r.*, t.item_name, t.type AS tx_type, t.quantity AS tx_quantity,
+                  t.operator AS tx_operator, t.created_at AS tx_created_at, t.note AS tx_note
+           FROM transaction_delete_requests r
+           LEFT JOIN transactions t ON t.id = r.transaction_id
+           WHERE r.status = 'pending' ORDER BY r.id DESC"""
+    ).fetchall()
+    return jsonify({"ok": True, "requests": [dict(r) for r in rows]})
+
+
+@app.post("/api/transaction-delete-requests/<int:req_id>/approve")
+@admin_required
+def api_approve_delete_request(req_id):
+    db = get_db()
+    req = db.execute("SELECT * FROM transaction_delete_requests WHERE id = ?", (req_id,)).fetchone()
+    if not req:
+        return jsonify({"ok": False, "error": "申请不存在"}), 404
+    if req["status"] != "pending":
+        return jsonify({"ok": False, "error": "该申请已处理"}), 400
+    db.execute("DELETE FROM transactions WHERE id = ?", (req["transaction_id"],))
+    db.execute(
+        "UPDATE transaction_delete_requests SET status = 'approved', reviewed_by = ?, reviewed_at = ? WHERE id = ?",
+        (session.get("username"), now(), req_id),
+    )
+    db.commit()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/transaction-delete-requests/<int:req_id>/reject")
+@admin_required
+def api_reject_delete_request(req_id):
+    db = get_db()
+    req = db.execute("SELECT * FROM transaction_delete_requests WHERE id = ?", (req_id,)).fetchone()
+    if not req:
+        return jsonify({"ok": False, "error": "申请不存在"}), 404
+    if req["status"] != "pending":
+        return jsonify({"ok": False, "error": "该申请已处理"}), 400
+    db.execute(
+        "UPDATE transaction_delete_requests SET status = 'rejected', reviewed_by = ?, reviewed_at = ? WHERE id = ?",
+        (session.get("username"), now(), req_id),
+    )
+    db.commit()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/stats")
+@login_required
+def api_stats():
+    db = get_db()
+    return jsonify({"ok": True, "stats": compute_stats(db)})
+
+
+# ----------------------------- 用户管理 -----------------------------
+@app.get("/api/users")
+@admin_required
+def api_list_users():
+    db = get_db()
+    rows = db.execute("SELECT id, username, role, created_at FROM users ORDER BY id").fetchall()
+    return jsonify({"ok": True, "users": [dict(r) for r in rows]})
+
+
+@app.post("/api/users")
+@admin_required
+def api_create_user():
+    data = request.get_json(silent=True) or {}
+    username = str(data.get("username") or "").strip()
+    password = str(data.get("password") or "")
+    role = data.get("role", "viewer")
+    if not username:
+        return jsonify({"ok": False, "error": "用户名不能为空"}), 400
+    if len(password) < 6:
+        return jsonify({"ok": False, "error": "密码至少 6 位"}), 400
+    if role not in ("admin", "keeper", "viewer"):
+        role = "viewer"
+    db = get_db()
+    try:
+        db.execute(
+            "INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)",
+            (username, hash_password(password), role, now()),
+        )
+        db.commit()
+    except sqlite3.IntegrityError:
+        return jsonify({"ok": False, "error": "用户名已存在"}), 400
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/users/<int:user_id>")
+@admin_required
+def api_delete_user(user_id):
+    if user_id == session.get("user_id"):
+        return jsonify({"ok": False, "error": "不能删除当前登录账号"}), 400
+    db = get_db()
+    db.execute("DELETE FROM users WHERE id = ?", (user_id,))
+    db.commit()
+    return jsonify({"ok": True})
+
+
+# ----------------------------- 临时出库单 API -----------------------------
+DATA_URL_RE = re.compile(r"^data:image/(png|jpeg|jpg|webp);base64,(.+)$", re.S)
+MAX_PHOTOS = 6
+
+
+def save_image(val, prefix):
+    """保存一张图片（dataURL 或已保存的 /uploads/ 路径），返回可访问的相对地址。"""
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError("图片数据为空")
+    val = val.strip()
+    if val.startswith("/uploads/"):
+        name = val[len("/uploads/"):]
+        if re.match(r"^[A-Za-z0-9_.-]+$", name) and os.path.exists(os.path.join(UPLOAD_DIR, name)):
+            return val
+        raise ValueError("图片不存在或已失效")
+    m = DATA_URL_RE.match(val)
+    if not m:
+        raise ValueError("图片格式不支持")
+    try:
+        raw = base64.b64decode(m.group(2))
+    except Exception:
+        raise ValueError("图片解码失败")
+    if not raw or len(raw) > 5 * 1024 * 1024:
+        raise ValueError("单张图片不能超过 5MB")
+    ext = "png" if m.group(1) == "png" else "jpg"
+    name = f"{prefix}_{uuid.uuid4().hex}.{ext}"
+    with open(os.path.join(UPLOAD_DIR, name), "wb") as f:
+        f.write(raw)
+    return "/uploads/" + name
+
+
+def parse_image_list(raw, prefix, max_n):
+    """把 dataURL / 旧路径列表保存为图片，返回地址列表。"""
+    if raw in (None, ""):
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("图片数据格式错误")
+    if len(raw) > max_n:
+        raise ValueError(f"最多上传 {max_n} 张照片")
+    return [save_image(v, prefix) for v in raw]
+
+
+def parse_json_list(text):
+    try:
+        v = json.loads(text or "[]")
+        return v if isinstance(v, list) else []
+    except (ValueError, TypeError):
+        return []
+
+
+def order_to_dict(order, db, with_items=True):
+    d = dict(order)
+    d["photos"] = parse_json_list(d.get("photos"))
+    d["settle_photos"] = parse_json_list(d.get("settle_photos"))
+    d["signature"] = d.get("signature") or ""
+    if with_items:
+        rows = db.execute(
+            "SELECT * FROM temp_order_items WHERE order_id = ? ORDER BY id", (order["id"],)
+        ).fetchall()
+        d["items"] = [dict(r) for r in rows]
+        d["item_count"] = len(rows)
+        d["total_out"] = round(sum(r["out_qty"] for r in rows), 2)
+        d["total_used"] = round(sum(r["used_qty"] for r in rows), 2)
+    return d
+
+
+def parse_out_items(raw_items, db):
+    """校验并解析出库明细，返回 [(item_id, item_name, category, unit, out_qty), ...]。"""
+    if not isinstance(raw_items, list) or not raw_items:
+        raise ValueError("请至少添加一项酒水")
+    parsed = []
+    for row in raw_items:
+        try:
+            item_id = int(row.get("item_id"))
+        except (ValueError, TypeError):
+            raise ValueError("明细数据格式错误")
+        out_qty = parse_int_qty(row.get("out_qty"), "出库数量", minimum=1)
+        it = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+        if not it:
+            raise ValueError(f"库存条目 {item_id} 不存在")
+        parsed.append((item_id, it["name"], it["category"], it["unit"], out_qty))
+    return parsed
+
+
+@app.get("/api/temp-orders")
+@login_required
+def api_list_temp_orders():
+    db = get_db()
+    status = (request.args.get("status") or "").strip()
+    if status in ("open", "settled"):
+        rows = db.execute(
+            "SELECT * FROM temp_orders WHERE status = ? ORDER BY bill_date DESC, id DESC", (status,)
+        ).fetchall()
+    else:
+        rows = db.execute(
+            "SELECT * FROM temp_orders ORDER BY (status='open') DESC, bill_date DESC, id DESC"
+        ).fetchall()
+    return jsonify({"ok": True, "orders": [order_to_dict(r, db) for r in rows]})
+
+
+@app.get("/api/temp-orders/<int:order_id>")
+@login_required
+def api_get_temp_order(order_id):
+    db = get_db()
+    row = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
+    if not row:
+        return jsonify({"ok": False, "error": "单据不存在"}), 404
+    return jsonify({"ok": True, "order": order_to_dict(row, db)})
+
+
+@app.post("/api/temp-orders")
+@staff_required
+def api_create_temp_order():
+    data = request.get_json(silent=True) or {}
+    bill_date = str(data.get("bill_date") or "").strip()
+    room_name = str(data.get("room_name") or "").strip()
+    note = str(data.get("note") or "").strip()
+    if not bill_date or not room_name:
+        return jsonify({"ok": False, "error": "用餐日期、厅房名为必填"}), 400
+    if len(room_name) > 30:
+        return jsonify({"ok": False, "error": "厅房名过长"}), 400
+    if not data.get("signature"):
+        return jsonify({"ok": False, "error": "请使用人签字"}), 400
+    db = get_db()
+    try:
+        parsed = parse_out_items(data.get("items"), db)
+        signature = save_image(data.get("signature"), "sig")
+        photos = parse_image_list(data.get("photos"), "ph", MAX_PHOTOS)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    ts = now()
+    cur = db.execute(
+        """INSERT INTO temp_orders
+           (bill_date, user_name, room_name, status, note, operator, created_at, signature, photos)
+           VALUES (?, '', ?, 'open', ?, ?, ?, ?, ?)""",
+        (bill_date, room_name, note, session.get("username"), ts, signature, json.dumps(photos)),
+    )
+    oid = cur.lastrowid
+    for item_id, name, category, unit, out_qty in parsed:
+        db.execute(
+            """INSERT INTO temp_order_items (order_id, item_id, item_name, category, unit, out_qty)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (oid, item_id, name, category, unit, out_qty),
+        )
+    db.commit()
+    row = db.execute("SELECT * FROM temp_orders WHERE id = ?", (oid,)).fetchone()
+    return jsonify({"ok": True, "order": order_to_dict(row, db)})
+
+
+@app.put("/api/temp-orders/<int:order_id>")
+@staff_required
+def api_update_temp_order(order_id):
+    """仅未结算单据可修改（日期/厅房/备注/明细/签字/照片）。"""
+    db = get_db()
+    order = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
+    if not order:
+        return jsonify({"ok": False, "error": "单据不存在"}), 404
+    if order["status"] != "open":
+        return jsonify({"ok": False, "error": "已结算单据不可修改"}), 400
+    data = request.get_json(silent=True) or {}
+    bill_date = str(data.get("bill_date") or order["bill_date"]).strip()
+    room_name = str(data.get("room_name") or order["room_name"]).strip()
+    note = str(data.get("note") if "note" in data else order["note"]).strip()
+    if not bill_date or not room_name:
+        return jsonify({"ok": False, "error": "用餐日期、厅房名为必填"}), 400
+    if len(room_name) > 30:
+        return jsonify({"ok": False, "error": "厅房名过长"}), 400
+    sig_raw = data.get("signature") if "signature" in data else order["signature"]
+    if not sig_raw:
+        return jsonify({"ok": False, "error": "请使用人签字"}), 400
+    try:
+        signature = save_image(sig_raw, "sig")
+        if "photos" in data:
+            photos = parse_image_list(data.get("photos"), "ph", MAX_PHOTOS)
+        else:
+            photos = parse_json_list(order["photos"])
+        if "items" in data:
+            parsed = parse_out_items(data.get("items"), db)
+        else:
+            parsed = None
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    if parsed is not None:
+        db.execute("DELETE FROM temp_order_items WHERE order_id = ?", (order_id,))
+        for item_id, name, category, unit, out_qty in parsed:
+            db.execute(
+                """INSERT INTO temp_order_items (order_id, item_id, item_name, category, unit, out_qty)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (order_id, item_id, name, category, unit, out_qty),
+            )
+    db.execute(
+        "UPDATE temp_orders SET bill_date=?, room_name=?, note=?, signature=?, photos=? WHERE id=?",
+        (bill_date, room_name, note, signature, json.dumps(photos), order_id),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
+    return jsonify({"ok": True, "order": order_to_dict(row, db)})
+
+
+@app.post("/api/temp-orders/<int:order_id>/settle")
+@staff_required
+def api_settle_temp_order(order_id):
+    """结算：按实际使用量（出库-退回）扣减库存，写入出入库记录。"""
+    db = get_db()
+    order = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
+    if not order:
+        return jsonify({"ok": False, "error": "单据不存在"}), 404
+    if order["status"] != "open":
+        return jsonify({"ok": False, "error": "该单据已结算"}), 400
+    data = request.get_json(silent=True) or {}
+    returns = data.get("returns") or []
+    if not isinstance(returns, list):
+        return jsonify({"ok": False, "error": "退回数据格式错误"}), 400
+    # 明细 id -> (out_qty, item_id)
+    detail = {}
+    for r in db.execute("SELECT * FROM temp_order_items WHERE order_id = ?", (order_id,)).fetchall():
+        detail[r["id"]] = r
+    # 校验退回数量，并预计算使用量
+    plans = []
+    for ret in returns:
+        try:
+            rid = int(ret.get("id"))
+        except (ValueError, TypeError):
+            return jsonify({"ok": False, "error": "退回数据格式错误"}), 400
+        if rid not in detail:
+            continue
+        try:
+            return_qty = parse_int_qty(ret.get("return_qty", 0), "退回数量", minimum=0)
+        except ValueError as e:
+            msg = str(e)
+            r = detail[rid]
+            return jsonify({"ok": False, "error": f"{r['item_name']}：{msg}"}), 400
+        r = detail[rid]
+        if return_qty > r["out_qty"]:
+            return jsonify({"ok": False, "error": f"{r['item_name']} 退回数量超过出库数量"}), 400
+        used = int(round(r["out_qty"] - return_qty))
+        plans.append((rid, r, return_qty, used))
+    # 未提交退回的明细按 0 退回处理
+    covered = {p[0] for p in plans}
+    for rid, r in detail.items():
+        if rid not in covered:
+            plans.append((rid, r, 0.0, round(r["out_qty"], 2)))
+
+    # 预校验库存是否足够扣减（同一酒水可能分多行出库，按合计需求校验）
+    need = {}
+    name_of = {}
+    for rid, r, return_qty, used in plans:
+        if used > 0 and r["item_id"] is not None:
+            need[r["item_id"]] = round(need.get(r["item_id"], 0) + used, 2)
+            name_of[r["item_id"]] = r["item_name"]
+    for item_id, total_need in need.items():
+        cur_item = db.execute("SELECT quantity FROM items WHERE id = ?", (item_id,)).fetchone()
+        if cur_item and cur_item["quantity"] < total_need:
+            return jsonify({
+                "ok": False,
+                "error": f"{name_of[item_id]} 当前库存 {cur_item['quantity']:g} 不足扣减使用量 {total_need:g}，请先核对"
+            }), 400
+    # 结算现场拍照留痕（可选）
+    try:
+        settle_photos = parse_image_list(data.get("photos"), "sp", MAX_PHOTOS)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+
+    ts = now()
+    for rid, r, return_qty, used in plans:
+        db.execute(
+            "UPDATE temp_order_items SET return_qty=?, used_qty=? WHERE id=?",
+            (return_qty, used, rid),
+        )
+        if used > 0 and r["item_id"] is not None:
+            cur_item = db.execute("SELECT quantity FROM items WHERE id = ?", (r["item_id"],)).fetchone()
+            if cur_item:
+                before = cur_item["quantity"]
+                after = round(before - used, 2)
+                db.execute("UPDATE items SET quantity=?, updated_at=? WHERE id=?", (after, ts, r["item_id"]))
+                db.execute(
+                    """INSERT INTO transactions (item_id, item_name, type, quantity, before, after, note, operator, created_at)
+                       VALUES (?, ?, 'out', ?, ?, ?, ?, ?, ?)""",
+                    (r["item_id"], r["item_name"], used, before, after,
+                     f"临时出库单结算-{order['room_name']}-{order['bill_date']}",
+                     session.get("username"), ts),
+                )
+    db.execute(
+        "UPDATE temp_orders SET status='settled', settled_at=?, settle_photos=? WHERE id=?",
+        (ts, json.dumps(settle_photos), order_id),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
+    return jsonify({"ok": True, "order": order_to_dict(row, db)})
+
+
+@app.delete("/api/temp-orders/<int:order_id>")
+@admin_required
+def api_delete_temp_order(order_id):
+    db = get_db()
+    order = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
+    if not order:
+        return jsonify({"ok": False, "error": "单据不存在"}), 404
+    if order["status"] != "open":
+        return jsonify({"ok": False, "error": "已结算单据不可删除"}), 400
+    db.execute("DELETE FROM temp_order_items WHERE order_id = ?", (order_id,))
+    db.execute("DELETE FROM temp_orders WHERE id = ?", (order_id,))
+    db.commit()
+    return jsonify({"ok": True})
+
+
+# ----------------------------- 图片留痕访问 -----------------------------
+@app.get("/uploads/<path:filename>")
+@login_required
+def uploaded_file(filename):
+    return send_from_directory(UPLOAD_DIR, filename)
+
+
+# ----------------------------- 静态 / 启动 -----------------------------
+@app.route("/static/<path:filename>")
+def static_files(filename):
+    return send_from_directory(os.path.join(BASE_DIR, "static"), filename)
+
+
+# 模块加载时确保表结构就绪（幂等），供 waitress 等 WSGI 服务器启动使用
+init_db()
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    # host 0.0.0.0 以便局域网内其他设备访问
+    try:
+        from waitress import serve
+        print(f" * 酒水库存服务已启动（多线程生产模式）: http://0.0.0.0:{port}", flush=True)
+        serve(app, host="0.0.0.0", port=port, threads=16, channel_timeout=60)
+    except ImportError:
+        app.run(host="0.0.0.0", port=port, debug=False, threaded=True)

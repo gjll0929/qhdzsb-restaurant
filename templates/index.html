@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#F2F2F7">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>酒水库存</title>
+<link rel="stylesheet" href="/static/style.css?v={{ asset_ver }}">
+<link rel="stylesheet" href="/static/app.css?v={{ asset_ver }}">
+</head>
+<body>
+  <!-- 图标库（线性 SF 风格 SVG） -->
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+    <symbol id="i-stock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5z"/><path d="M3.5 7.5 12 12l8.5-4.5"/><path d="M12 12v9"/></symbol>
+    <symbol id="i-orders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2.6"/><path d="M9 8.2h6M9 12h6M9 15.8h3.6"/></symbol>
+    <symbol id="i-records" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.6V12l3.1 2"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 2.8v2.5M12 18.7v2.5M2.8 12h2.5M18.7 12h2.5M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M18.5 5.5l-1.8 1.8M7.3 16.7l-1.8 1.8"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.6 4.6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.6A2.6 2.6 0 0 1 6.6 6h1.1l1.2-1.8h6.2L16.3 6h1.1A2.6 2.6 0 0 1 20 8.6v7.8A2.6 2.6 0 0 1 17.4 19H6.6A2.6 2.6 0 0 1 4 16.4z"/><circle cx="12" cy="12.3" r="3.1"/></symbol>
+    <symbol id="i-empty" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M4 8l8 4 8-4M12 12v8"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l1.1-4.1L16.4 4.6a2.05 2.05 0 0 1 2.9 2.9L8.1 18.9z"/><path d="m14.6 6.4 2.9 2.9"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6.5-5.7-6.5-10.5a6.5 6.5 0 0 1 13 0C18.5 15.3 12 21 12 21z"/><circle cx="12" cy="10.4" r="2.2"/></symbol>
+    <symbol id="i-ellipsis" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5.5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18.5" cy="12" r="1.6"/></symbol>
+    <symbol id="i-cup" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 3h9l-1.2 7.2a3.3 3.3 0 0 1-6.6 0z"/><path d="M12 13.4V20M8.6 20h6.8"/></symbol>
+  </svg>
+
+  <!-- 顶部栏（iOS 毛玻璃导航栏） -->
+  <header class="topbar">
+    <div class="topbar-title">酒水库存</div>
+    <div class="topbar-user" id="userBox">
+      <span id="userRole" class="role-badge"></span>
+      <span id="userName" class="user-name"></span>
+      <button class="icon-btn" id="menuBtn" title="更多" aria-label="更多"><svg class="ico"><use href="#i-ellipsis"></use></svg></button>
+    </div>
+  </header>
+
+  <!-- 统计概览 -->
+  <section class="stats-wrap">
+    <div class="stats-grid" id="statsGrid">
+      <div class="stat-card"><div class="stat-num" id="statSku">-</div><div class="stat-label">酒水种类</div></div>
+      <div class="stat-card"><div class="stat-num" id="statQty">-</div><div class="stat-label">库存总量</div></div>
+      <div class="stat-card"><div class="stat-num" id="statValue">-</div><div class="stat-label">库存货值(进)</div></div>
+      <div class="stat-card warn" id="statLowCard"><div class="stat-num" id="statLow">-</div><div class="stat-label">低库存项</div></div>
+    </div>
+  </section>
+
+  <!-- 搜索与筛选 -->
+  <section class="filter-wrap">
+    <div class="search-box">
+      <svg class="search-icon"><use href="#i-search"></use></svg>
+      <input type="search" id="searchInput" placeholder="搜索名称 / 规格 / 位置" autocomplete="off">
+    </div>
+    <div class="category-scroll" id="categoryBar"></div>
+  </section>
+
+  <!-- 库存列表 -->
+  <main class="list-wrap" id="listWrap">
+    <div class="loading" id="loading">加载中…</div>
+    <div class="item-list" id="itemList"></div>
+    <div class="empty-state" id="emptyState" style="display:none">
+      <svg class="empty-icon"><use href="#i-empty"></use></svg>
+      <p>暂无酒水记录</p>
+      <p class="empty-sub" id="emptySub"></p>
+    </div>
+  </main>
+
+  <!-- 添加酒水按钮（仅管理员，位于列表上方） -->
+  <div class="stock-toolbar" id="stockToolbar" style="display:none">
+    <button class="btn btn-primary btn-sm" id="addBtn"><svg class="ico"><use href="#i-plus"></use></svg>添加酒水</button>
+  </div>
+
+  <!-- 底部导航（iOS Tab Bar） -->
+  <nav class="bottom-nav nav-4">
+    <button class="nav-item active" data-tab="stock"><svg class="nav-ico"><use href="#i-stock"></use></svg><span>库存</span></button>
+    <button class="nav-item" data-tab="orders"><svg class="nav-ico"><use href="#i-orders"></use></svg><span>出库单</span></button>
+    <button class="nav-item" data-tab="records"><svg class="nav-ico"><use href="#i-records"></use></svg><span>记录</span></button>
+    <button class="nav-item" data-tab="settings"><svg class="nav-ico"><use href="#i-settings"></use></svg><span>设置</span></button>
+  </nav>
+
+  <!-- ===== 弹窗 ===== -->
+  <!-- 编辑/新增酒水 -->
+  <div class="modal" id="editModal">
+    <div class="modal-mask" data-close="editModal"></div>
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2 id="editTitle">新增酒水</h2>
+        <button class="modal-close" data-close="editModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <form id="editForm" class="modal-body">
+        <input type="hidden" id="editId">
+        <div class="form-row"><label>名称 <b>*</b></label><input id="f_name" class="field-input" required placeholder="如 飞天茅台"></div>
+        <div class="form-row-2">
+          <div><label>分类</label><select id="f_category" class="field-input" data-categories="true"></select></div>
+          <div><label>单位</label><input id="f_unit" class="field-input" value="瓶" placeholder="瓶/箱"></div>
+        </div>
+        <div class="form-row"><label>规格</label><input id="f_spec" class="field-input" placeholder="如 500ml / 1箱6瓶"></div>
+        <div class="form-row-2">
+          <div><label>当前数量</label><input id="f_quantity" type="number" step="1" min="0" inputmode="numeric" value="0" class="field-input"></div>
+          <div><label>低库存阈值</label><input id="f_threshold" type="number" step="1" min="0" inputmode="numeric" value="5" class="field-input"></div>
+        </div>
+        <div class="form-row-2">
+          <div><label>进价 (¥)</label><input id="f_purchase" type="number" step="0.01" min="0" value="0" class="field-input"></div>
+          <div><label>售价 (¥)</label><input id="f_sale" type="number" step="0.01" min="0" value="0" class="field-input"></div>
+        </div>
+        <div class="form-row"><label>存放位置</label><input id="f_location" class="field-input" placeholder="如 A柜第2层"></div>
+      </form>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="editModal">取消</button>
+        <button class="btn btn-primary" id="saveBtn">保存</button>
+        <button class="btn btn-danger" id="deleteBtn" style="display:none;margin-right:auto">删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 入库/出库 -->
+  <div class="modal" id="stockModal">
+    <div class="modal-mask" data-close="stockModal"></div>
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2 id="stockTitle">入库</h2>
+        <button class="modal-close" data-close="stockModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="stock-target" id="stockTarget"></div>
+        <div class="form-row"><label>入库数量</label><input id="s_quantity" type="number" step="1" min="1" inputmode="numeric" class="field-input" placeholder="输入整数数量"></div>
+        <div class="quick-qty">
+          <button type="button" data-qty="1">1</button><button type="button" data-qty="2">2</button><button type="button" data-qty="6">6</button><button type="button" data-qty="12">12</button>
+        </div>
+        <div class="form-row" style="margin-top:12px"><label>备注</label><input id="s_note" class="field-input" placeholder="可选，如 供应商/单号"></div>
+        <div class="oe-section">
+          <div class="oe-label">入库照片（留痕，可选）</div>
+          <div class="photo-grid" id="inPhotos"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="stockModal">取消</button>
+        <button class="btn btn-primary" id="stockConfirm">确认入库</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 临时出库单页 -->
+  <div class="page-panel" id="ordersPanel" style="display:none">
+    <div class="panel-head">
+      <h2 class="page-title">临时出库单</h2>
+      <button class="btn btn-primary btn-sm" id="newOrderBtn" style="display:none"><svg class="ico"><use href="#i-plus"></use></svg>新建单据</button>
+    </div>
+    <div class="order-filter segmented">
+      <button class="cat-chip active" data-ostatus="open">待结算</button>
+      <button class="cat-chip" data-ostatus="settled">已结算</button>
+      <button class="cat-chip" data-ostatus="all">全部</button>
+    </div>
+    <div class="order-list" id="orderList"></div>
+  </div>
+
+  <!-- 单据详情弹窗 -->
+  <div class="modal" id="orderDetailModal">
+    <div class="modal-mask" data-close="orderDetailModal"></div>
+    <div class="modal-sheet modal-sheet-wide">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2 id="orderDetailTitle">单据详情</h2>
+        <button class="modal-close" data-close="orderDetailModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body" id="orderDetailBody"></div>
+      <div class="modal-foot" id="orderDetailFoot"></div>
+    </div>
+  </div>
+
+  <!-- 新建/编辑单据弹窗 -->
+  <div class="modal" id="orderEditModal">
+    <div class="modal-mask" data-close="orderEditModal"></div>
+    <div class="modal-sheet modal-sheet-wide">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2 id="orderEditTitle">新建出库单</h2>
+        <button class="modal-close" data-close="orderEditModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="oe_id">
+        <div class="form-row"><label>用餐日期 <b>*</b></label><input id="oe_date" type="date" class="field-input"></div>
+        <div class="form-row">
+          <label>厅房名 <b>*</b></label>
+          <div class="chip-select" id="oe_roomChips"></div>
+          <input id="oe_roomOther" class="field-input" placeholder="请输入厅房名" style="display:none;margin-top:8px">
+        </div>
+        <div class="form-row"><label>备注</label><input id="oe_note" class="field-input" placeholder="可选"></div>
+        <div class="oe-items-head">
+          <span>出库明细</span>
+          <button type="button" class="btn btn-ghost btn-sm" id="oe_addRow"><svg class="ico"><use href="#i-plus"></use></svg>添加一项</button>
+        </div>
+        <div class="oe-items" id="oeItems"></div>
+        <div class="oe-total" id="oeTotal">共 0 项 · 出库合计 0</div>
+        <div class="oe-section">
+          <div class="oe-label">酒水照片（留痕，可选）</div>
+          <div class="photo-grid" id="oePhotos"></div>
+        </div>
+        <div class="sign-block">
+          <div class="sign-head">
+            <label>使用人签字 <b>*</b></label>
+            <button type="button" class="sign-clear" id="oe_signClear">清除重签</button>
+          </div>
+          <div class="sign-area">
+            <canvas id="oe_signCanvas"></canvas>
+            <span class="sign-hint" id="oe_signHint">请在此处手写签名</span>
+            <img id="oe_signImg" class="sign-img" style="display:none" alt="使用人签名">
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="orderEditModal">取消</button>
+        <button class="btn btn-primary" id="oe_saveBtn">保存单据</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 结算弹窗 -->
+  <div class="modal" id="settleModal">
+    <div class="modal-mask" data-close="settleModal"></div>
+    <div class="modal-sheet modal-sheet-wide">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2>结算清点</h2>
+        <button class="modal-close" data-close="settleModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="settle-info" id="settleInfo"></div>
+        <p class="settle-tip">请填写每项的实际退回数量，系统自动计算本餐使用量并按使用量扣减库存。</p>
+        <div class="settle-rows" id="settleRows"></div>
+        <div class="oe-section">
+          <div class="oe-label">现场照片（留痕，可选）</div>
+          <div class="photo-grid" id="stPhotos"></div>
+        </div>
+        <div class="settle-summary" id="settleSummary"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="settleModal">取消</button>
+        <button class="btn btn-primary" id="settleConfirm">确认结算</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 记录页 -->
+  <div class="page-panel" id="recordsPanel" style="display:none">
+    <div class="panel-head">
+      <h2 class="page-title">出入库记录</h2>
+      <button class="btn btn-ghost btn-sm record-clear-btn" id="clearRecordsBtn" style="display:none">清空全部</button>
+    </div>
+    <div class="pending-box" id="pendingBox" style="display:none"></div>
+    <div class="record-list" id="recordList"></div>
+  </div>
+
+  <!-- 清空全部记录：需再次输入密码 -->
+  <div class="modal" id="clearRecordsModal">
+    <div class="modal-mask" data-close="clearRecordsModal"></div>
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2>清空全部记录</h2>
+        <button class="modal-close" data-close="clearRecordsModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body">
+        <p class="danger-tip">将删除全部出入库流水记录（<b>不会改变当前库存数量</b>），删除后不可恢复。请输入管理员登录密码确认：</p>
+        <div class="form-row"><label>管理员密码</label><input id="clearPwd" type="password" class="field-input" placeholder="请输入当前账号密码" autocomplete="current-password"></div>
+        <div class="form-error" id="clearErr"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="clearRecordsModal">取消</button>
+        <button class="btn btn-danger" id="clearConfirmBtn">确认清空</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 设置页 -->
+  <div class="page-panel" id="settingsPanel" style="display:none">
+    <div class="panel-head"><h2 class="page-title">设置</h2></div>
+    <div class="settings-section" id="userSection" style="display:none">
+      <h3>成员管理</h3>
+      <div id="userList" class="user-list"></div>
+      <div class="add-user-row">
+        <input id="newUsername" class="field-input" placeholder="用户名">
+        <input id="newPassword" class="field-input" type="password" placeholder="密码(≥6位)">
+        <select id="newRole" class="field-input"><option value="viewer">只读成员</option><option value="keeper">库管员</option><option value="admin">管理员</option></select>
+        <button class="btn btn-primary" id="addUserBtn">添加成员</button>
+      </div>
+    </div>
+    <div class="settings-section">
+      <h3>修改密码</h3>
+      <div class="add-user-row">
+        <input id="oldPwd" class="field-input" type="password" placeholder="原密码">
+        <input id="newPwd" class="field-input" type="password" placeholder="新密码(≥6位)">
+        <button class="btn btn-primary" id="changePwdBtn">修改</button>
+      </div>
+    </div>
+    <div class="settings-section">
+      <button class="btn btn-ghost btn-block" id="logoutBtn">退出登录</button>
+    </div>
+    <p class="version-note">酒水库存系统 · 局域网协同版</p>
+  </div>
+
+  <!-- 提示 -->
+  <div class="toast" id="toast"></div>
+
+  <script>
+    window.IS_ADMIN = {{ 'true' if user.role == 'admin' else 'false' }};
+    window.CATEGORIES = {{ categories|tojson }};
+    window.CURRENT_USER = {{ user|tojson }};
+  </script>
+  <script src="/static/app.js?v={{ asset_ver }}"></script>
+</body>
+</html>
