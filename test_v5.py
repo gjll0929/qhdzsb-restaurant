@@ -149,7 +149,7 @@ s, d = call(cashier, "GET", "/api/items")
 check("结算员仍不能查看酒水库存", s == 403)
 
 s, d = call(cashier, "POST", "/api/tableware", {
-    "name": "验证V5骨碟", "category": "瓷器", "spec": "10寸", "unit": "个", "quantity": 20,
+    "name": "验证V5骨碟", "category": "餐厅", "spec": "10寸", "unit": "个", "quantity": 20,
     "location": "餐具柜A", "low_stock_threshold": 10, "photo": JPG,
 })
 check("结算员新增餐具（带照片）", s == 200 and d.get("item", {}).get("photo", "").startswith("/uploads/"), str(d)[:120])

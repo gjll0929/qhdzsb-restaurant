@@ -8,6 +8,7 @@ test_v5.py
 test_v6.py
 test_v7.py
 test_v8.py
+test_v101.py
 certs/
 preview/
 __pycache__/

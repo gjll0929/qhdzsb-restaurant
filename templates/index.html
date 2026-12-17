@@ -78,12 +78,12 @@
     <button class="btn btn-primary btn-sm" id="addBtn"><svg class="ico"><use href="#i-plus"></use></svg>添加酒水</button>
   </div>
 
-  <!-- 底部导航（iOS Tab Bar） -->
-  <nav class="bottom-nav nav-6">
-    <button class="nav-item active" data-tab="stock"><svg class="nav-ico"><use href="#i-stock"></use></svg><span>库存</span></button>
+  <!-- 底部导航（库存调整到第 4 个；库管员默认进入出库单页） -->
+  <nav class="bottom-nav">
     <button class="nav-item" data-tab="orders"><svg class="nav-ico"><use href="#i-orders"></use></svg><span>出库单</span></button>
-    <button class="nav-item" data-tab="overtime"><svg class="nav-ico"><use href="#i-clock"></use></svg><span>加班</span></button>
+    <button class="nav-item" data-tab="overtime"><svg class="nav-ico"><use href="#i-clock"></use></svg><span>补贴</span></button>
     <button class="nav-item" data-tab="stocktake"><svg class="nav-ico"><use href="#i-clipboard"></use></svg><span>盘点</span></button>
+    <button class="nav-item active" data-tab="stock"><svg class="nav-ico"><use href="#i-stock"></use></svg><span>库存</span></button>
     <button class="nav-item" data-tab="tableware"><svg class="nav-ico"><use href="#i-cup"></use></svg><span>餐具</span></button>
     <button class="nav-item" data-tab="records"><svg class="nav-ico"><use href="#i-records"></use></svg><span>记录</span></button>
     <button class="nav-item" data-tab="settings"><svg class="nav-ico"><use href="#i-settings"></use></svg><span>设置</span></button>
@@ -172,9 +172,10 @@
         <button class="btn btn-primary btn-sm" id="newOrderBtn" style="display:none"><svg class="ico"><use href="#i-plus"></use></svg>新建单据</button>
       </div>
     </div>
-    <div class="order-filter segmented seg-5">
+    <div class="order-filter segmented seg-6">
       <button class="cat-chip active" data-ostatus="open">待结算</button>
       <button class="cat-chip" data-ostatus="pending">待审核</button>
+      <button class="cat-chip" data-ostatus="approved">待扣库</button>
       <button class="cat-chip" data-ostatus="rejected">已驳回</button>
       <button class="cat-chip" data-ostatus="settled">已完成</button>
       <button class="cat-chip" data-ostatus="all">全部</button>
@@ -187,68 +188,112 @@
     <div class="order-list" id="orderList"></div>
   </div>
 
-  <!-- 加班计算页（结算员 / 管理员） -->
+  <!-- 日加补贴页（结算员登记 / 管理员确认审核） -->
   <div class="page-panel" id="overtimePanel" style="display:none">
     <div class="panel-head">
-      <h2 class="page-title">加班计算</h2>
+      <h2 class="page-title">日加补贴</h2>
       <div class="panel-actions">
-        <button class="btn btn-ghost btn-sm" id="otExportBtn">导出 CSV</button>
-        <button class="btn btn-primary btn-sm" id="otAddBtn"><svg class="ico"><use href="#i-plus"></use></svg>新增加班</button>
+        <button class="btn btn-ghost btn-sm" id="otRosterBtn">人员名单</button>
+        <button class="btn btn-ghost btn-sm" id="otExportBtn">导出</button>
+        <button class="btn btn-primary btn-sm" id="otAddBtn"><svg class="ico"><use href="#i-plus"></use></svg>新增补贴</button>
       </div>
     </div>
-    <div class="report-toolbar">
-      <input type="month" id="otMonth" class="field-input" title="按月份筛选">
-      <input id="otKeyword" class="field-input" placeholder="搜索姓名 / 备注" autocomplete="off">
+    <div class="order-filter segmented seg-2" id="otSubTabs">
+      <button class="cat-chip active" data-ottab="records">登记明细</button>
+      <button class="cat-chip" data-ottab="stats">统计汇总</button>
     </div>
-    <div class="ot-stats" id="otStats"></div>
-    <div id="otPersonBox"></div>
-    <div class="order-list" id="otList" style="margin-top:12px"></div>
+    <div id="otRecordsTab">
+      <div class="report-toolbar">
+        <input type="month" id="otMonth" class="field-input" title="按月份筛选">
+        <input id="otKeyword" class="field-input" placeholder="搜索姓名 / 备注" autocomplete="off">
+      </div>
+      <div class="order-list" id="otList"></div>
+    </div>
+    <div id="otStatsTab" style="display:none">
+      <div class="ot-stats" id="otStats"></div>
+      <div id="otDayBox"></div>
+      <div id="otPersonBox"></div>
+    </div>
   </div>
 
-  <!-- 加班登记弹窗 -->
+  <!-- 日加补贴登记/编辑弹窗 -->
   <div class="modal" id="otModal">
     <div class="modal-mask" data-close="otModal"></div>
     <div class="modal-sheet">
       <div class="modal-head">
         <span class="modal-grabber"></span>
-        <h2 id="otModalTitle">新增加班</h2>
+        <h2 id="otModalTitle">新增日加补贴</h2>
         <button class="modal-close" data-close="otModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
       </div>
       <div class="modal-body">
-        <input type="hidden" id="ot_id">
+        <input type="hidden" id="ot_batch" value="">
         <div class="form-row-2">
-          <div><label>姓名 <b>*</b></label><input id="ot_person" class="field-input" list="otPersonList" placeholder="加班人员姓名" maxlength="30"></div>
-          <div><label>加班日期 <b>*</b></label><input id="ot_date" type="date" class="field-input"></div>
-        </div>
-        <datalist id="otPersonList"></datalist>
-        <div class="form-row">
-          <label>加班类型 <b>*</b></label>
-          <div class="chip-select" id="otTypeChips">
-            <button type="button" class="sel-chip active" data-ottype="工作日">工作日 ×1.5</button>
-            <button type="button" class="sel-chip" data-ottype="休息日">休息日 ×2</button>
-            <button type="button" class="sel-chip" data-ottype="法定节假日">法定节假日 ×3</button>
+          <div><label>补贴日期 <b>*</b></label><input id="ot_date" type="date" class="field-input"></div>
+          <div><label>类型 <b>*</b></label>
+            <div class="chip-select" id="otTypeChips">
+              <button type="button" class="sel-chip active" data-ottype="日加补贴">日加补贴</button>
+              <button type="button" class="sel-chip" data-ottype="值班">值班</button>
+            </div>
           </div>
         </div>
-        <div class="form-row-2">
-          <div><label>加班时长（小时）<b>*</b></label><input id="ot_hours" type="number" step="0.5" min="0.5" max="24" inputmode="decimal" class="field-input" placeholder="如 2"></div>
-          <div><label>倍率</label><input id="ot_multiplier" type="number" step="0.1" min="0.1" max="10" inputmode="decimal" class="field-input" value="1.5"></div>
+        <div class="form-row" id="otTimeRow">
+          <label>对客服务起止时间 <b>*</b></label>
+          <div class="ot-time-2">
+            <input id="ot_start" type="time" class="field-input" step="60">
+            <span>至</span>
+            <input id="ot_end" type="time" class="field-input" step="60">
+          </div>
+          <div class="ot-rule-tip">早8:29前 / 晚18:31后 +10元/人·次；早6:29前 / 晚21:31后再重新计发10元/人·次（以对客服务起止时间为计算点）；值班 10元/人·次。</div>
         </div>
-        <div class="quick-qty" id="otQuickHours">
-          <button type="button" data-othours="1">1h</button>
-          <button type="button" data-othours="2">2h</button>
-          <button type="button" data-othours="3">3h</button>
-          <button type="button" data-othours="4">4h</button>
-          <button type="button" data-othours="8">8h</button>
+        <div class="form-row">
+          <label>补贴人员（勾选，可多选）<b>*</b></label>
+          <div class="ot-person-chips" id="otPersonChips"></div>
+          <div class="ot-roster-hint" id="otPersonHint"></div>
         </div>
-        <div class="form-row" style="margin-top:12px"><label>小时工资基数（元/小时）<b>*</b></label><input id="ot_rate" type="number" step="0.01" min="0" inputmode="decimal" class="field-input" placeholder="如 30"></div>
-        <div class="form-row"><label>备注</label><input id="ot_note" class="field-input" placeholder="可选，如 接待加班" maxlength="120"></div>
-        <div class="ot-preview"><span>加班费 = 时长 × 基数 × 倍率</span><b id="otPreview">¥0.00</b></div>
-        <p class="settle-tip">标准倍率：工作日 1.5 倍、休息日 2 倍、法定节假日 3 倍，可按单位规定手动修改倍率。</p>
+        <div class="form-row"><label>备注</label><input id="ot_note" class="field-input" placeholder="可选，如 晚宴接待" maxlength="120"></div>
+        <div class="ot-preview"><span id="otPreviewRule">每人 ¥0.00 × 0 人</span><b id="otPreview">¥0.00</b></div>
       </div>
       <div class="modal-foot">
         <button class="btn btn-ghost" data-close="otModal">取消</button>
         <button class="btn btn-primary" id="otSaveBtn">保存</button>
       </div>
+    </div>
+  </div>
+
+  <!-- 补贴人员名单弹窗 -->
+  <div class="modal" id="otRosterModal">
+    <div class="modal-mask" data-close="otRosterModal"></div>
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2>补贴人员名单</h2>
+        <button class="modal-close" data-close="otRosterModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body">
+        <p class="settle-tip" style="margin-top:0">由结算员提前录入全部人员姓名，登记日加补贴时直接勾选即可。</p>
+        <div class="roster-list" id="otRosterList"></div>
+        <div class="roster-add">
+          <input id="otRosterInput" class="field-input" placeholder="输入姓名，如 张三" maxlength="30" autocomplete="off">
+          <button class="btn btn-primary btn-sm" id="otRosterAddBtn">添加</button>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="otRosterModal">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 每日补贴汇总表弹窗（提交 / 查看 / 管理员确认审核） -->
+  <div class="modal" id="otDayModal">
+    <div class="modal-mask" data-close="otDayModal"></div>
+    <div class="modal-sheet modal-sheet-wide">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2 id="otDayTitle">每日补贴汇总表</h2>
+        <button class="modal-close" data-close="otDayModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body" id="otDayBody"></div>
+      <div class="modal-foot" id="otDayFoot"></div>
     </div>
   </div>
 
@@ -330,13 +375,13 @@
       </div>
       <div class="modal-body">
         <div class="settle-info" id="settleInfo"></div>
-        <p class="settle-tip" id="settleTip">请填写每项实际退回数量、餐费与其他费用，系统按售价自动核算；提交后由库管员审核并扣减库存。</p>
+        <p class="settle-tip" id="settleTip">请填写每项实际退回数量、餐费与其他费用，系统按售价自动核算；提交后由管理员审核，审核通过后转库管员扣库。</p>
         <div class="settle-rows" id="settleRows"></div>
         <div class="fee-block">
           <div class="oe-label">餐费</div>
           <div class="form-row-2">
-            <div><label>餐标（元/人）</label><input id="fee_standard" type="number" step="0.01" min="0" inputmode="decimal" class="field-input" value="0"></div>
-            <div><label>用餐人数</label><input id="fee_headcount" type="number" step="1" min="0" inputmode="numeric" class="field-input" value="0"></div>
+            <div><label>餐标（元/人）</label><input id="fee_standard" type="number" step="0.01" min="0" inputmode="decimal" class="field-input" placeholder="0"></div>
+            <div><label>用餐人数</label><input id="fee_headcount" type="number" step="1" min="0" inputmode="numeric" class="field-input" placeholder="0"></div>
           </div>
           <div class="fee-line"><span>餐费合计（餐标 × 人数）</span><b id="fee_mealTotal">¥0.00</b></div>
         </div>
@@ -354,6 +399,8 @@
             <button type="button" class="sel-chip" data-billing="挂账">挂账</button>
             <button type="button" class="sel-chip" data-billing="免单">免单</button>
             <button type="button" class="sel-chip" data-billing="内部">内部</button>
+            <button type="button" class="sel-chip" data-billing="现金">现金</button>
+            <button type="button" class="sel-chip" data-billing="扫码">扫码</button>
           </div>
         </div>
         <div class="oe-section">
@@ -369,19 +416,36 @@
     </div>
   </div>
 
-  <!-- 审核结算弹窗（库管员/管理员） -->
+  <!-- 审核结算弹窗（管理员） -->
   <div class="modal" id="reviewModal">
     <div class="modal-mask" data-close="reviewModal"></div>
     <div class="modal-sheet modal-sheet-wide">
       <div class="modal-head">
         <span class="modal-grabber"></span>
-        <h2>审核结算</h2>
+        <h2>审核结算（管理员）</h2>
         <button class="modal-close" data-close="reviewModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
       </div>
       <div class="modal-body" id="reviewBody"></div>
       <div class="modal-foot">
         <button class="btn btn-ghost" id="reviewReject">驳回</button>
-        <button class="btn btn-primary" id="reviewApprove">审核通过并扣库</button>
+        <button class="btn btn-primary" id="reviewApprove">审核通过并转库管员扣库</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 扣库处理弹窗（库管员 / 管理员）：依据管理员审核通过的结算单（正式出库单）扣减库存 -->
+  <div class="modal" id="deductModal">
+    <div class="modal-mask" data-close="deductModal"></div>
+    <div class="modal-sheet modal-sheet-wide">
+      <div class="modal-head">
+        <span class="modal-grabber"></span>
+        <h2>扣库处理（正式出库单）</h2>
+        <button class="modal-close" data-close="deductModal" aria-label="关闭"><svg class="ico"><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body" id="deductBody"></div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="deductModal">取消</button>
+        <button class="btn btn-primary" id="deductConfirm">确认扣库</button>
       </div>
     </div>
   </div>
@@ -501,12 +565,12 @@
         <input type="hidden" id="twEditId">
         <div class="form-row"><label>名称 <b>*</b></label><input id="tw_name" class="field-input" placeholder="如 骨碟 / 红酒杯"></div>
         <div class="form-row-2">
-          <div><label>分类</label><input id="tw_category" class="field-input" placeholder="如 瓷器 / 玻璃" list="twCatList"><datalist id="twCatList"></datalist></div>
+          <div><label>分类</label><select id="tw_category" class="field-input"><option value="餐厅">餐厅</option><option value="客房">客房</option><option value="其他">其他</option></select></div>
           <div><label>单位</label><input id="tw_unit" class="field-input" value="个" placeholder="个/套"></div>
         </div>
         <div class="form-row-2">
           <div><label>规格</label><input id="tw_spec" class="field-input" placeholder="如 10寸"></div>
-          <div><label>存放位置</label><input id="tw_location" class="field-input" placeholder="如 餐具柜A"></div>
+          <div><label>存放位置</label><input id="tw_location" class="field-input" placeholder="可手填，自动记忆" list="twLocList" autocomplete="off"><datalist id="twLocList"></datalist></div>
         </div>
         <div class="form-row-2">
           <div><label>当前数量</label><input id="tw_quantity" type="number" step="1" min="0" inputmode="numeric" value="0" class="field-input"></div>
@@ -606,7 +670,7 @@
     <div class="settings-section">
       <button class="btn btn-ghost btn-block" id="logoutBtn">退出登录</button>
     </div>
-    <p class="version-note">酒水库存系统 v7 · 局域网协同版</p>
+    <p class="version-note">酒水库存系统 v1.0.1 · 局域网协同版</p>
   </div>
 
   <!-- 商品大图预览（出入库 / 盘点核对用） -->

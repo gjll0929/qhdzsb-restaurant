@@ -777,3 +777,237 @@ textarea.field-input:focus { background: #fff; box-shadow: 0 0 0 3px rgba(0, 122
 .st-item .prod-thumb { width: 42px; height: 42px; border-radius: 10px; background: #fff; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08); }
 .st-main { flex: 1; min-width: 0; }
 .settle-row .sr-amt { font-size: 11.5px; color: var(--text-3); margin-top: 3px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* ===== v1.0.1：出库单 / 费用结算 / 日加补贴 / 餐具与分厅房盘点 ===== */
+
+/* 出库单 / 详情 / 结算：时间戳紧跟厅房名，同等字号 */
+.order-ts { font-size: inherit; font-weight: 500; color: var(--text-2); margin-left: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.order-status.approved { background: rgba(175, 82, 222, .14); color: #8944AB; }
+.order-card.approved { box-shadow: inset 3px 0 0 #AF52DE, var(--shadow-sm); }
+
+/* 出库单列表更紧凑 */
+#orderList { gap: 8px; }
+#orderList .order-card { padding: 10px 12px; }
+#orderList .order-room { font-size: 16px; }
+#orderList .order-date { font-size: 12px; margin-top: 2px; line-height: 1.5; }
+#orderList .order-meta { font-size: 12px; margin-top: 6px; gap: 3px 10px; }
+#orderList .order-preview { font-size: 12px; margin-top: 4px; }
+#orderList .order-hint { font-size: 12px; margin-top: 5px; }
+#orderList .order-chips { margin-top: 5px; gap: 4px; }
+#orderList .order-count { font-size: 12.5px; }
+.order-filter.seg-6 { margin-bottom: 10px; }
+.order-filter.seg-6 .cat-chip { font-size: 12px; padding: 0 1px; }
+.order-filter.seg-2 .cat-chip { font-size: 13px; }
+
+/* 出库数快捷按钮（新建 / 编辑出库单） */
+.oe-qty-quick { display: flex; gap: 3px; margin-top: 3px; }
+.oe-qty-quick button {
+  flex: 1 1 0; min-width: 0; height: 22px; padding: 0; border: none; border-radius: 6px; cursor: pointer;
+  background: var(--primary-tint); color: var(--primary); font-size: 11.5px; font-weight: 700; line-height: 1;
+}
+.oe-qty-quick button:active { background: var(--primary); color: #fff; }
+
+/* 费用结算：更紧凑，退回数 -1/清空/+1/+5/+10 */
+#settleModal .modal-body { padding-top: 6px; }
+#settleModal .settle-info { padding: 9px 11px; font-size: 12.5px; border-radius: 11px; }
+#settleModal .settle-info .si-room { font-size: 15px; }
+#settleModal .si-sign { margin-top: 5px; font-size: 12px; }
+#settleModal .si-sign .sign-img.small { max-height: 34px; }
+#settleModal .settle-tip { font-size: 12px; margin: 8px 0; line-height: 1.5; }
+#settleModal .settle-rows { gap: 6px; }
+#settleModal .settle-row {
+  grid-template-columns: 32px minmax(0, 1fr) 56px;
+  grid-template-areas: "photo main used" ". ret ret";
+  gap: 4px 7px; padding: 7px 9px; border-radius: 11px; align-items: center;
+}
+#settleModal .settle-row .sr-photo { grid-area: photo; }
+#settleModal .settle-row .sr-main { grid-area: main; min-width: 0; }
+#settleModal .settle-row .sr-name { font-size: 13.5px; line-height: 1.3; }
+#settleModal .settle-row .sr-sub { font-size: 11px; margin-top: 1px; }
+#settleModal .settle-row .sr-used {
+  grid-area: used; display: flex; flex-direction: column; align-items: flex-end; line-height: 1.15; text-align: right;
+}
+#settleModal .settle-row .sr-used label { margin: 0; font-size: 10px; }
+#settleModal .settle-row .sr-used b { font-size: 16px; line-height: 1.15; }
+#settleModal .settle-row .sr-amt { font-size: 10.5px; margin-top: 0; }
+#settleModal .sr-return-line { grid-area: ret; display: flex; align-items: center; gap: 4px; min-width: 0; }
+#settleModal .sr-return-label { font-size: 11px; color: var(--text-3); white-space: nowrap; }
+#settleModal .settle-row .sr-return {
+  width: 44px; height: 28px; font-size: 14px; text-align: center; padding: 0 2px; border-radius: 8px; flex: 0 0 auto;
+}
+#settleModal .sr-qty-btns { display: flex; gap: 3px; flex: 1 1 auto; min-width: 0; }
+#settleModal .sr-adj {
+  flex: 1 1 0; min-width: 0; height: 28px; padding: 0 2px; border: none; border-radius: 8px; cursor: pointer;
+  background: var(--fill); color: var(--text); font-size: 12px; font-weight: 600; white-space: nowrap; line-height: 1;
+}
+#settleModal .sr-adj:active { opacity: .7; }
+#settleModal .sr-adj-clear { background: var(--danger-tint); color: var(--danger); }
+#settleModal .fee-block { margin-top: 9px; }
+#settleModal .fee-block .oe-items-head { margin-bottom: 5px; }
+#settleModal .oe-label { font-size: 12px; margin-bottom: 5px; }
+#settleModal .fee-block .form-row-2 { gap: 7px; margin-bottom: 5px; }
+#settleModal .fee-block .field-input { height: 34px; font-size: 14px; }
+#settleModal .modal-body .fee-block label { font-size: 11.5px; margin-bottom: 3px; }
+#settleModal .fee-line { font-size: 12.5px; padding: 3px 0; }
+#settleModal .fee-line.total { padding-top: 6px; font-size: 14px; margin-top: 2px; }
+#settleModal .fee-line.total b { font-size: 18px; }
+#settleModal .other-row { grid-template-columns: minmax(0, 1fr) 78px 28px; gap: 5px; margin-bottom: 5px; }
+#settleModal .other-row .field-input { height: 32px; font-size: 13px; }
+#settleModal .other-del { width: 28px; height: 32px; font-size: 12px; border-radius: 8px; }
+#settleModal .chip-select { gap: 6px; }
+#settleModal .chip-select .sel-chip { height: 30px; padding: 0 11px; font-size: 13px; }
+#settleModal .oe-section { margin-top: 9px; }
+#settleModal .photo-grid { gap: 6px; }
+#settleModal .photo-grid .ph-item, #settleModal .photo-grid .ph-add { width: 52px; height: 52px; border-radius: 10px; }
+#settleModal .ph-add { font-size: 10px; gap: 2px; }
+#settleModal .ph-add svg.ico { width: 17px; height: 17px; }
+#settleModal .settle-summary { margin-top: 9px; padding: 8px 11px; font-size: 12.5px; border-radius: 11px; }
+#settleModal .settle-summary b { font-size: 16px; }
+#settleModal .modal-foot { padding-top: 8px; }
+
+/* 日加补贴 */
+#otRecordsTab .report-toolbar { margin-bottom: 10px; }
+.ot-persons { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.ot-pchip {
+  display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 8px;
+  background: var(--fill); font-size: 12.5px; font-weight: 600; color: var(--text);
+}
+.ot-pchip i { font-style: normal; font-size: 11px; font-weight: 500; color: var(--text-3); }
+.ot-side { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.ot-card.locked { opacity: .9; }
+.ot-card .ot-amount { font-size: 19px; }
+.ot-badge { font-size: 11.5px; padding: 1px 7px; margin-left: 4px; }
+.ot-badge.tier1 { background: var(--primary-tint); color: var(--primary); }
+.ot-badge.tier2 { background: var(--orange-tint); color: var(--warn-text); }
+.ot-badge.duty { background: rgba(175, 82, 222, .13); color: #8944AB; }
+.ot-daytag {
+  display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 6px; white-space: nowrap;
+  background: var(--fill); color: var(--text-2);
+}
+.ot-daytag.otd-unsubmitted { background: var(--fill); color: var(--text-3); }
+.ot-daytag.otd-pending { background: var(--orange-tint); color: var(--warn-text); }
+.ot-daytag.otd-approved { background: rgba(52, 199, 89, .14); color: #248A3D; }
+.ot-daytag.otd-rejected { background: var(--danger-tint); color: var(--danger); }
+.ot-actions { flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+.ot-actions button {
+  flex: 0 0 auto; height: 32px; padding: 0 12px; border-radius: 9px; font-size: 13px;
+  background: var(--fill); color: var(--text-2);
+}
+.ot-actions .ot-day { background: var(--primary-tint); color: var(--primary); }
+.ot-legacy-tip { font-size: 11.5px; color: var(--text-3); }
+.ot-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+.ot-stat { padding: 8px 4px 7px; border-radius: 12px; }
+.ot-stat span { font-size: 11px; }
+.ot-stat b { font-size: 17px; margin-top: 2px; }
+.ot-stat.money b { font-size: 14.5px; color: var(--primary); }
+.ot-stat.ok b { font-size: 14.5px; color: #248A3D; }
+.ot-stat.warn b { font-size: 14.5px; color: var(--warn-text); }
+@media (max-width: 374px) {
+  .ot-stat b { font-size: 15px; }
+  .ot-stat.money b, .ot-stat.ok b, .ot-stat.warn b { font-size: 12.5px; }
+}
+.ot-day-list { display: flex; flex-direction: column; gap: 5px; }
+.ot-day-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  background: var(--fill-2); border-radius: 11px; padding: 8px 11px; cursor: pointer;
+}
+.ot-day-row:active { opacity: .75; }
+.ot-day-main { min-width: 0; }
+.ot-day-main b { font-size: 13.5px; margin-right: 6px; }
+.ot-day-main span { font-size: 12px; color: var(--text-3); }
+.ot-empty-line { font-size: 13px; color: var(--text-3); padding: 8px 0; }
+#otStatsTab .report-sec { margin-top: 12px; }
+#otStatsTab .report-sec h3 { font-size: 13.5px; margin-bottom: 5px; }
+
+/* 日加补贴登记弹窗 */
+.ot-time-2 { display: flex; align-items: center; gap: 6px; }
+.ot-time-2 input { flex: 1; min-width: 0; height: 38px; }
+.ot-time-2 span { font-size: 13px; color: var(--text-3); flex: 0 0 auto; }
+.ot-rule-tip { font-size: 11.5px; color: var(--text-3); line-height: 1.5; margin-top: 5px; }
+.ot-person-chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 30px; align-items: center; }
+.ot-pick { height: 32px; padding: 0 11px; font-size: 13.5px; }
+.ot-empty-hint { font-size: 12.5px; color: var(--text-3); }
+.ot-roster-hint { font-size: 12px; color: var(--text-3); margin-top: 6px; }
+.ot-roster-hint b { color: var(--text); font-weight: 600; }
+.link-btn { border: none; background: none; padding: 0; color: var(--primary); font-size: inherit; font-weight: 600; cursor: pointer; }
+#otModal .ot-preview { margin-top: 10px; padding: 9px 12px; border-radius: 11px; font-size: 12.5px; align-items: center; }
+#otModal .ot-preview b { font-size: 20px; }
+
+/* 补贴人员名单弹窗 */
+.roster-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; max-height: 44vh; overflow-y: auto; }
+.roster-chip {
+  display: inline-flex; align-items: center; gap: 1px; height: 32px; padding: 0 3px 0 11px;
+  border-radius: 9px; background: var(--fill); font-size: 13.5px; font-weight: 600; color: var(--text);
+}
+.roster-del { border: none; background: none; color: var(--text-3); cursor: pointer; font-size: 12px; padding: 5px 7px; line-height: 1; }
+.roster-del:active { color: var(--danger); }
+.roster-empty { font-size: 13px; color: var(--text-3); line-height: 1.6; padding: 6px 0; }
+.roster-add { display: flex; gap: 8px; align-items: center; }
+.roster-add .field-input { flex: 1; min-width: 0; height: 38px; }
+.roster-add .btn { flex: 0 0 auto; height: 38px; padding: 0 14px; }
+
+/* 每日汇总表弹窗 */
+.ot-day-head { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 6px; }
+.ot-day-num { background: var(--fill-2); border-radius: 11px; padding: 7px 10px; min-width: 0; }
+.ot-day-num span { display: block; font-size: 11.5px; color: var(--text-3); }
+.ot-day-num b { display: block; font-size: 13.5px; margin-top: 2px; word-break: break-all; }
+.ot-day-num.money b { color: var(--primary); font-size: 17px; }
+.ot-day-flow { font-size: 12px; color: var(--text-3); margin: 4px 0 2px; line-height: 1.55; }
+.ot-day-reject { margin-top: 8px; padding: 7px 10px; border-radius: 10px; background: var(--danger-tint); color: var(--danger); font-size: 12.5px; line-height: 1.5; }
+.ot-total-row td { font-weight: 700; border-top: .5px solid var(--separator); }
+#otDayBody .report-sec { margin-top: 12px; }
+#otDayBody .report-sec h3 { font-size: 13.5px; margin-bottom: 5px; }
+#otDayBody .report-table th, #otDayBody .report-table td { padding: 6px 4px; font-size: 12.5px; }
+#otDayFoot { flex-wrap: wrap; gap: 6px; }
+#otDayFoot .btn { flex: 1 1 40%; min-width: 0; padding: 0 8px; font-size: 13.5px; height: 42px; }
+
+/* 餐具库存：更紧凑 */
+#tablewarePanel .panel-head { margin-bottom: 8px; }
+#tablewarePanel .item-list { gap: 8px; }
+#tablewarePanel .item-card { padding: 10px 12px; }
+#tablewarePanel .item-name { font-size: 15.5px; }
+#tablewarePanel .item-meta { margin-top: 4px; font-size: 12px; gap: 4px 6px; }
+#tablewarePanel .qty-num { font-size: 22px; }
+#tablewarePanel .qty-unit { font-size: 11.5px; margin-top: 2px; }
+#tablewarePanel .item-actions { margin-top: 8px; gap: 6px; }
+#tablewarePanel .item-actions button { height: 32px; font-size: 13px; border-radius: 9px; }
+#tablewarePanel .tw-logs { gap: 5px; }
+#tablewarePanel .tw-log { padding: 7px 10px; font-size: 12.5px; }
+
+/* 分厅房餐具盘点 */
+#stDetailModal .modal-body { padding-top: 6px; }
+#stDetailModal .st-info { padding: 8px 11px; margin-bottom: 8px; border-radius: 11px; }
+#stDetailModal .st-info-row { font-size: 13.5px; }
+#stDetailModal .st-info-sub { font-size: 11.5px; margin-top: 3px; }
+#stDetailModal .st-rows { gap: 6px; }
+#stDetailModal .st-row { padding: 7px 9px; border-radius: 10px; }
+#stDetailModal .st-name { font-size: 14px; }
+#stDetailModal .st-sub { font-size: 11.5px; margin-top: 1px; }
+#stDetailModal .settle-tip { font-size: 12px; margin: 8px 0 0; }
+.st-tw-tip { font-size: 12px; color: var(--text-3); line-height: 1.5; margin: 0 0 8px; }
+.st-row-tw { display: block; }
+.st-tw-top { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
+.st-tw-sum { display: flex; flex-direction: column; align-items: center; line-height: 1.15; min-width: 44px; }
+.st-tw-lbl { font-size: 10.5px; color: var(--text-3); white-space: nowrap; }
+.st-tw-sum b { font-size: 15.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.st-tw-sum b.st-un { font-size: 11.5px; color: var(--text-3); font-weight: 400; }
+.st-row-tw .st-diff { font-size: 14px; margin: 0; min-width: 34px; }
+.st-rooms { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 5px 6px; margin-top: 7px; padding-top: 6px; border-top: .5px solid var(--separator); }
+.st-room { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.st-room span { font-size: 11px; color: var(--text-3); font-weight: 500; }
+.st-room-in.field-input {
+  height: 30px; font-size: 13.5px; padding: 0 5px; text-align: center; border: none; border-radius: 8px;
+  background: #fff; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08); min-width: 0; -moz-appearance: textfield;
+}
+.st-room-in.field-input:focus { box-shadow: 0 0 0 2.5px rgba(0, 122, 255, .25); }
+.st-rooms-ro { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; padding-top: 5px; border-top: .5px solid var(--separator); }
+.st-rc-tag { font-size: 11.5px; padding: 1px 7px; border-radius: 7px; background: var(--fill); color: var(--text-2); }
+.st-rc-tag b { color: var(--text); }
+.st-rc-none { font-size: 11.5px; color: var(--text-3); }
+.st-live {
+  display: flex; flex-wrap: wrap; gap: 3px 12px; margin-top: 8px; padding: 6px 10px;
+  border-radius: 10px; background: var(--primary-tint); font-size: 12.5px; color: var(--text-2);
+}
+.st-live b { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 700; }
+.st-live b.profit { color: var(--primary); }
+.st-live b.loss { color: var(--danger); }

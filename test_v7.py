@@ -168,7 +168,7 @@ check("盘点详情接口返回明细照片", st_rows.get("验证V7酒A", {}).ge
 
 # ---------- 3. 餐具入库/领用与餐具盘点：带照片 ----------
 s, d = call(cashier, "POST", "/api/tableware", {
-    "name": "验证V7骨碟", "category": "瓷器", "spec": "10寸", "unit": "个", "quantity": 30,
+    "name": "验证V7骨碟", "category": "餐厅", "spec": "10寸", "unit": "个", "quantity": 30,
     "location": "餐具柜A", "low_stock_threshold": 5, "photo": JPG,
 })
 check("结算员新增带照片餐具", s == 200 and d["item"]["photo"].startswith("/uploads/"))
@@ -178,7 +178,7 @@ s, d = call(cashier, "GET", "/api/tableware")
 tw = next((x for x in d.get("items", []) if x["id"] == tw_id), None)
 check("餐具列表返回照片", tw is not None and tw.get("photo") == tw_photo)
 
-s, d = call(cashier, "POST", "/api/stocktakes", {"kind": "tableware", "scope": "category", "category": "瓷器", "note": "验证V7餐具盘点"})
+s, d = call(cashier, "POST", "/api/stocktakes", {"kind": "tableware", "scope": "category", "category": "餐厅", "note": "验证V7餐具盘点"})
 check("创建餐具盘点", s == 200 and d["stocktake"]["status"] == "draft")
 stw_id = d["stocktake"]["id"]
 tw_rows = {x["item_name"]: x for x in d["stocktake"]["items"]}
@@ -196,7 +196,7 @@ s, page = call(admin, "GET", "/")
 if isinstance(page, bytes):
     page = page.decode("utf-8", "ignore")
 check("页面含大图查看器", 'id="photoViewer"' in page and "photoViewerImg" in page)
-check("页面版本号 v7", "v7" in page)
+check("页面版本号 v1.0.1", "v1.0.1" in page)
 s, js = call(admin, "GET", "/static/app.js")
 if isinstance(js, bytes):
     js = js.decode("utf-8", "ignore")

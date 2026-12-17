@@ -121,6 +121,9 @@ app.secret_key = os.environ.get("APP_SECRET_KEY") or load_or_create_secret()
 # 常见分类，供前端下拉框使用（也可自由输入）
 # v5：白酒/洋酒/啤酒合并为「酒水」，饮料改名「水饮」，新增工程/办公
 DEFAULT_CATEGORIES = ["酒水", "红酒", "水饮", "烟", "工程", "办公", "其他"]
+# v1.0.1：餐具分类固定三项；餐具盘点按厅房（分厅房录入实盘数）
+TABLEWARE_CATEGORIES = ["餐厅", "客房", "其他"]
+STOCKTAKE_ROOMS = ["北戴河", "山海关", "天马", "青龙", "夷齐", "15楼", "其他"]
 
 
 # ----------------------------- 数据库 -----------------------------
@@ -307,20 +310,40 @@ def init_db():
             created_at TEXT NOT NULL
         );
 
-        -- v6：加班登记与计算（结算员/管理员）
+        -- v6：加班登记与计算（结算员/管理员）；v1.0.1 起改为「日加补贴」（每行 1 人，同批次用 batch_no 归组）
         CREATE TABLE IF NOT EXISTS overtime_records (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             person_name TEXT NOT NULL,
-            work_date TEXT NOT NULL,                 -- 加班日期 YYYY-MM-DD
-            ot_type TEXT NOT NULL DEFAULT '工作日',   -- 工作日 / 休息日 / 法定节假日
-            hours REAL NOT NULL DEFAULT 0,           -- 加班时长（小时）
-            base_rate REAL NOT NULL DEFAULT 0,       -- 小时工资基数（元/小时）
-            multiplier REAL NOT NULL DEFAULT 1.5,    -- 倍率
-            amount REAL NOT NULL DEFAULT 0,          -- 加班费 = 时长 × 基数 × 倍率
+            work_date TEXT NOT NULL,                 -- 补贴日期 YYYY-MM-DD
+            ot_type TEXT NOT NULL DEFAULT '日加补贴', -- 日加补贴 / 值班（旧版遗留：工作日/休息日/法定节假日）
+            hours REAL NOT NULL DEFAULT 0,           -- 旧版字段：加班时长（小时），新版不再使用
+            base_rate REAL NOT NULL DEFAULT 0,       -- 旧版字段：小时工资基数
+            multiplier REAL NOT NULL DEFAULT 1.5,    -- 旧版字段：倍率
+            amount REAL NOT NULL DEFAULT 0,          -- 每人补贴金额（日加补贴 10/20 元，值班 10 元）
             note TEXT NOT NULL DEFAULT '',
             operator TEXT NOT NULL DEFAULT '',       -- 登记人
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            batch_no TEXT NOT NULL DEFAULT '',       -- 同一次勾选多人登记的批次号
+            start_time TEXT NOT NULL DEFAULT '',     -- 对客服务开始时间 HH:MM
+            end_time TEXT NOT NULL DEFAULT '',       -- 对客服务结束时间 HH:MM
+            tier INTEGER NOT NULL DEFAULT 0          -- 日加补贴档位：0 值班 / 1 一档+10 / 2 双档+20
+        );
+        -- v1.0.1：日加补贴人员名单（结算员提前录入，登记时直接勾选）
+        CREATE TABLE IF NOT EXISTS ot_persons (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL
+        );
+        -- v1.0.1：日加补贴每日汇总确认（结算员提交，管理员确认审核）
+        CREATE TABLE IF NOT EXISTS ot_day_reviews (
+            work_date TEXT PRIMARY KEY,
+            status TEXT NOT NULL DEFAULT 'pending',  -- pending 待管理员确认 / approved 已确认（锁定） / rejected 已驳回
+            submitted_by TEXT NOT NULL DEFAULT '',
+            submitted_at TEXT NOT NULL DEFAULT '',
+            reviewed_by TEXT NOT NULL DEFAULT '',
+            reviewed_at TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT ''
         );
         """
     )
@@ -361,6 +384,23 @@ def init_db():
     sti_cols = [r[1] for r in db.execute("PRAGMA table_info(stocktake_items)").fetchall()]
     if "photo" not in sti_cols:
         db.execute("ALTER TABLE stocktake_items ADD COLUMN photo TEXT NOT NULL DEFAULT ''")
+    # v1.0.1 字段迁移：日加补贴批次/起止时间/档位；餐具盘点分厅房数量；结算单扣库人
+    if "room_counts" not in sti_cols:
+        db.execute("ALTER TABLE stocktake_items ADD COLUMN room_counts TEXT NOT NULL DEFAULT '{}'")
+    ot_cols = [r[1] for r in db.execute("PRAGMA table_info(overtime_records)").fetchall()]
+    for col, ddl in (
+        ("batch_no", "TEXT NOT NULL DEFAULT ''"),
+        ("start_time", "TEXT NOT NULL DEFAULT ''"),
+        ("end_time", "TEXT NOT NULL DEFAULT ''"),
+        ("tier", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if col not in ot_cols:
+            db.execute(f"ALTER TABLE overtime_records ADD COLUMN {col} {ddl}")
+    to_cols2 = [r[1] for r in db.execute("PRAGMA table_info(temp_orders)").fetchall()]
+    if "deducted_by" not in to_cols2:
+        db.execute("ALTER TABLE temp_orders ADD COLUMN deducted_by TEXT NOT NULL DEFAULT ''")
+    # v1.0.1 餐具分类统一为 餐厅 / 客房 / 其他（旧分类与空值归入「其他」）
+    db.execute("UPDATE tableware_items SET category = '其他' WHERE category NOT IN ('餐厅','客房','其他')")
     # v5 库存字段自动补列
     item_cols = [r[1] for r in db.execute("PRAGMA table_info(items)").fetchall()]
     for col, ddl in (
@@ -386,6 +426,8 @@ def init_db():
     db.execute("CREATE INDEX IF NOT EXISTS idx_sti_stocktake ON stocktake_items(stocktake_id)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_twlog_item ON tableware_logs(item_id)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_ot_date ON overtime_records(work_date)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_ot_batch ON overtime_records(batch_no)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_ot_person ON overtime_records(person_name)")
     # 历史已结算旧单据保持 settled 状态（前端显示为「已完成」），不重复扣库、数据不变
     # 默认管理员账号：admin / admin123（首次登录后请修改密码）
     row = db.execute("SELECT COUNT(*) FROM users").fetchone()
@@ -460,13 +502,13 @@ def settle_required(f):
 
 
 def review_required(f):
-    """结算审核（核对数量、触发扣库）：管理员或库管员。"""
+    """结算审核（v1.0.1 起仅管理员可审核；通过后转库管员扣库）。"""
     @wraps(f)
     def decorated(*args, **kwargs):
         if "user_id" not in session:
             return jsonify({"ok": False, "error": "未登录"}), 401
-        if session.get("role") not in ("admin", "keeper"):
-            return jsonify({"ok": False, "error": "仅管理员或库管员可审核结算"}), 403
+        if session.get("role") != "admin":
+            return jsonify({"ok": False, "error": "仅管理员可审核结算"}), 403
         return f(*args, **kwargs)
     return decorated
 
@@ -1130,7 +1172,7 @@ def order_to_dict(order, db, with_items=True):
     d["settle_photos"] = parse_json_list(d.get("settle_photos"))
     d["other_fees"] = parse_json_list(d.get("other_fees"))
     d["signature"] = d.get("signature") or ""
-    for k in ("meal_unit", "billing_type", "cashier_name", "review_note", "settle_no"):
+    for k in ("meal_unit", "billing_type", "cashier_name", "review_note", "settle_no", "deducted_by"):
         d[k] = d.get(k) or ""
     for k in ("meal_standard", "wine_fee", "meal_fee", "other_fee", "total_fee"):
         d[k] = round(float(d.get(k) or 0), 2)
@@ -1189,12 +1231,14 @@ def api_list_temp_orders():
     status = (request.args.get("status") or "").strip()
     date = (request.args.get("date") or "").strip()
     room = (request.args.get("room") or "").strip()
+    unfinished = ("open", "pending", "rejected", "approved")
     sql = "SELECT * FROM temp_orders WHERE 1=1"
     params = []
-    if status in ("open", "pending", "rejected", "settled"):
+    if status in ("open", "pending", "rejected", "settled", "approved"):
         sql += " AND status = ?"
         params.append(status)
-    if date:
+    # 待结算 / 待审核 / 已驳回 / 待扣库：一律显示全部未完成任务，不受日期筛选影响
+    if date and status not in unfinished:
         sql += " AND bill_date = ?"
         params.append(date)
     if room:
@@ -1208,7 +1252,7 @@ def api_list_temp_orders():
 @app.get("/api/temp-orders/meta")
 @login_required
 def api_temp_order_meta():
-    """出库单快捷选项：历史用餐单位、历史厅房（含自定义）。"""
+    """出库单快捷选项：历史用餐单位、历史厅房、上一单出库明细（新建单据自动复制）。"""
     db = get_db()
     units = [r["meal_unit"] for r in db.execute(
         """SELECT meal_unit, MAX(id) AS mid FROM temp_orders
@@ -1218,7 +1262,19 @@ def api_temp_order_meta():
         """SELECT room_name, MAX(id) AS mid FROM temp_orders
            WHERE room_name != '' GROUP BY room_name ORDER BY mid DESC LIMIT 30"""
     ).fetchall()]
-    return jsonify({"ok": True, "meal_units": units, "rooms": rooms})
+    # 上一单明细：取最近一张仍有有效库存条目的单据，供新建出库单自动复制
+    last_items = []
+    for ord_row in db.execute("SELECT id FROM temp_orders ORDER BY id DESC LIMIT 20").fetchall():
+        rows = db.execute(
+            """SELECT t.item_id, t.item_name, t.category, t.out_qty, t.unit
+               FROM temp_order_items t JOIN items i ON i.id = t.item_id
+               WHERE t.order_id = ? ORDER BY t.id""",
+            (ord_row["id"],),
+        ).fetchall()
+        if rows:
+            last_items = [dict(r) for r in rows]
+            break
+    return jsonify({"ok": True, "meal_units": units, "rooms": rooms, "last_items": last_items})
 
 
 @app.get("/api/temp-orders/<int:order_id>")
@@ -1414,7 +1470,7 @@ def api_settle_temp_order(order_id):
     return jsonify({"ok": True, "order": order_to_dict(row, db)})
 
 
-BILLING_TYPES = ("挂账", "免单", "内部")
+BILLING_TYPES = ("挂账", "免单", "内部", "现金", "扫码")
 
 
 def parse_money(raw, label):
@@ -1475,7 +1531,7 @@ def api_submit_settlement(order_id):
         return jsonify({"ok": False, "error": str(e)}), 400
     billing_type = str(data.get("billing_type") or "").strip()
     if billing_type not in BILLING_TYPES:
-        return jsonify({"ok": False, "error": "请选择结算类型：挂账 / 免单 / 内部"}), 400
+        return jsonify({"ok": False, "error": "请选择结算类型：挂账 / 免单 / 内部 / 现金 / 扫码"}), 400
     raw_other = data.get("other_fees") or []
     if not isinstance(raw_other, list) or len(raw_other) > 20:
         return jsonify({"ok": False, "error": "其他费用数据格式错误"}), 400
@@ -1540,7 +1596,7 @@ def api_submit_settlement(order_id):
 @app.post("/api/temp-orders/<int:order_id>/review")
 @review_required
 def api_review_settlement(order_id):
-    """库管员/管理员审核结算：通过则按实用量扣减库存并生成流水；驳回则退回结算员修改。"""
+    """管理员审核结算：通过后转为正式出库单（待扣库），不直接扣库存；驳回退回结算员修改。"""
     db = get_db()
     order = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
     if not order:
@@ -1568,6 +1624,37 @@ def api_review_settlement(order_id):
     if action != "approve":
         return jsonify({"ok": False, "error": "审核操作必须是 approve 或 reject"}), 400
 
+    settle_no = order["settle_no"] or f"JS{order['bill_date'].replace('-', '')}-{order_id:04d}"
+    db.execute(
+        """UPDATE temp_orders SET status='approved', settle_no=?, reviewed_by=?,
+               reviewed_at=?, review_note=? WHERE id=?""",
+        (settle_no, session.get("username"), ts, note, order_id),
+    )
+    db.execute(
+        "INSERT INTO settlement_logs (order_id, action, operator, role, note, created_at) VALUES (?, 'approve', ?, ?, ?, ?)",
+        (order_id, session.get("username"), session.get("role"),
+         note or "管理员审核通过，已转库管员扣库", ts),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
+    return jsonify({"ok": True, "order": order_to_dict(row, db)})
+
+
+@app.post("/api/temp-orders/<int:order_id>/deduct")
+@staff_required
+def api_deduct_temp_order(order_id):
+    """库管员（或管理员）依据管理员审核通过的结算单（正式出库单）扣减库存并生成出库流水。"""
+    db = get_db()
+    order = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
+    if not order:
+        return jsonify({"ok": False, "error": "单据不存在"}), 404
+    if order["status"] == "settled":
+        return jsonify({"ok": False, "error": "该单据已扣库完成"}), 400
+    if order["status"] != "approved":
+        return jsonify({"ok": False, "error": "仅管理员审核通过的结算单可扣库（当前状态不可扣库）"}), 400
+    data = request.get_json(silent=True) or {}
+    note = str(data.get("note") or "").strip()[:300]
+
     rows = db.execute("SELECT * FROM temp_order_items WHERE order_id = ? ORDER BY id", (order_id,)).fetchall()
     need = {}
     name_of = {}
@@ -1581,10 +1668,11 @@ def api_review_settlement(order_id):
         if cur and cur["quantity"] < total_need:
             return jsonify({
                 "ok": False,
-                "error": f"{name_of[item_id]} 当前库存 {cur['quantity']:g} 不足扣减使用量 {total_need:g}，无法审核通过",
+                "error": f"{name_of[item_id]} 当前库存 {cur['quantity']:g} 不足扣减使用量 {total_need:g}，无法扣库，请先核对",
             }), 400
     settle_no = order["settle_no"] or f"JS{order['bill_date'].replace('-', '')}-{order_id:04d}"
     tx_note = f"临时出库单结算-{order['room_name']}-{order['bill_date']}-{settle_no}"
+    ts = now()
     for r in rows:
         used = int(round(r["used_qty"] or 0))
         if used > 0 and r["item_id"] is not None:
@@ -1600,14 +1688,13 @@ def api_review_settlement(order_id):
                      session.get("username"), ts),
                 )
     db.execute(
-        """UPDATE temp_orders SET status='settled', settled_at=?, settle_no=?, reviewed_by=?,
-               reviewed_at=?, review_note=? WHERE id=?""",
-        (ts, settle_no, session.get("username"), ts, note, order_id),
+        "UPDATE temp_orders SET status='settled', settled_at=?, settle_no=?, deducted_by=? WHERE id=?",
+        (ts, settle_no, session.get("username"), order_id),
     )
     db.execute(
-        "INSERT INTO settlement_logs (order_id, action, operator, role, note, created_at) VALUES (?, 'approve', ?, ?, ?, ?)",
+        "INSERT INTO settlement_logs (order_id, action, operator, role, note, created_at) VALUES (?, 'deduct', ?, ?, ?, ?)",
         (order_id, session.get("username"), session.get("role"),
-         note or "审核通过，已按实用量扣减库存", ts),
+         note or f"库管员扣库完成，已按实用量扣减库存（出库单 {settle_no}）", ts),
     )
     db.commit()
     row = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
@@ -1626,7 +1713,7 @@ def _month_orders(db, month):
 
 def _monthly_data(db, month):
     rows = _month_orders(db, month)
-    counts = {"open": 0, "pending": 0, "rejected": 0, "settled": 0}
+    counts = {"open": 0, "pending": 0, "approved": 0, "rejected": 0, "settled": 0}
     orders = []
     by_room, by_unit, by_billing, by_item, daily = {}, {}, {}, {}, {}
     summary = {"order_count": 0, "wine_fee": 0.0, "meal_fee": 0.0, "other_fee": 0.0,
@@ -1687,7 +1774,8 @@ def _monthly_data(db, month):
     return {
         "month": month,
         "summary": dict(summary, open_count=counts["open"], pending_count=counts["pending"],
-                        rejected_count=counts["rejected"], completed_count=counts["settled"]),
+                        approved_count=counts["approved"], rejected_count=counts["rejected"],
+                        completed_count=counts["settled"]),
         "by_room": as_list(by_room),
         "by_meal_unit": as_list(by_unit),
         "by_billing_type": as_list(by_billing),
@@ -1781,7 +1869,7 @@ def _settlement_summary(db, period, anchor):
         "SELECT * FROM temp_orders WHERE bill_date >= ? AND bill_date <= ? ORDER BY bill_date, id",
         (start_s, end_s),
     ).fetchall()
-    counts = {"open": 0, "pending": 0, "rejected": 0, "settled": 0}
+    counts = {"open": 0, "pending": 0, "approved": 0, "rejected": 0, "settled": 0}
     summary = {"order_count": 0, "wine_fee": 0.0, "meal_fee": 0.0, "other_fee": 0.0,
                "total_fee": 0.0, "total_used": 0.0, "headcount": 0}
     by_room, by_unit, by_billing, by_item, daily = {}, {}, {}, {}, {}
@@ -1853,7 +1941,8 @@ def _settlement_summary(db, period, anchor):
         "end_date": end_s,
         "label": label,
         "summary": dict(summary, open_count=counts["open"], pending_count=counts["pending"],
-                        rejected_count=counts["rejected"], completed_count=counts["settled"]),
+                        approved_count=counts["approved"], rejected_count=counts["rejected"],
+                        completed_count=counts["settled"]),
         "by_room": as_list(by_room),
         "by_meal_unit": as_list(by_unit),
         "by_billing_type": as_list(by_billing),
@@ -1919,91 +2008,184 @@ def api_settlement_report_export():
     )
 
 
-# ----------------------------- 加班计算（结算员 / 管理员） -----------------------------
-OT_TYPES = {"工作日": 1.5, "休息日": 2.0, "法定节假日": 3.0}
+# ----------------------------- v1.0.1：日加补贴（结算员登记 / 管理员确认审核） -----------------------------
+SUBSIDY_TYPES = ("日加补贴", "值班")
+SUBSIDY_UNIT = 10                                  # 元/人·次
+SUBSIDY_T1_START = 8 * 60 + 29                     # 早 8:29 前（含 8:29）
+SUBSIDY_T1_END = 18 * 60 + 31                      # 晚 18:31 后（含 18:31）
+SUBSIDY_T2_START = 6 * 60 + 29                     # 早 6:29 前（含 6:29）
+SUBSIDY_T2_END = 21 * 60 + 31                      # 晚 21:31 后（含 21:31）
+OT_DAY_STATUS_TEXT = {"unsubmitted": "待提交", "pending": "待管理员确认", "approved": "已确认", "rejected": "已驳回"}
+HM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+
+
+def _ot_parse_hm(raw, label):
+    s = str(raw or "").strip()
+    m = HM_RE.match(s)
+    if not m:
+        raise ValueError(f"{label}格式应为 HH:MM，如 08:29")
+    return int(m.group(1)) * 60 + int(m.group(2)), f"{int(m.group(1)):02d}:{int(m.group(2)):02d}"
+
+
+def calc_subsidy(ot_type, start_raw="", end_raw=""):
+    """计算每人每次补贴金额，返回 (amount, tier, start_txt, end_txt, desc)。
+
+    规则（以对客服务终始为时间计算点）：
+    - 日加补贴：早 8:29 前 / 晚 18:31 后 担负工作任务的，按 10 元/人·次计发；
+      早 6:29 前 / 晚 21:31 后 担负工作任务的，按 10 元/人·次重新计发（在上一档基础上再加 10，合计 20 元/人·次）。
+    - 值班：按 10 元/人·次计发。
+    """
+    if ot_type == "值班":
+        return SUBSIDY_UNIT, 0, "", "", "值班 10 元/人·次"
+    if ot_type != "日加补贴":
+        raise ValueError("补贴类型只能是 日加补贴 / 值班")
+    s_min, s_txt = _ot_parse_hm(start_raw, "开始时间")
+    e_min, e_txt = _ot_parse_hm(end_raw, "结束时间")
+    t1 = s_min <= SUBSIDY_T1_START or e_min >= SUBSIDY_T1_END
+    t2 = s_min <= SUBSIDY_T2_START or e_min >= SUBSIDY_T2_END
+    tier = (1 if t1 else 0) + (1 if t2 else 0)
+    if tier == 0:
+        raise ValueError("对客服务时间未达到补贴时段（早8:29前 / 晚18:31后），无需计发日加补贴")
+    if tier == 2:
+        desc = "早6:29前/晚21:31后 双档：10 元/人·次 + 重新计发 10 元/人·次"
+    else:
+        desc = "早8:29前/晚18:31后 一档：10 元/人·次"
+    return tier * SUBSIDY_UNIT, tier, s_txt, e_txt, desc
 
 
 def overtime_to_dict(row):
     d = dict(row)
-    for k in ("hours", "base_rate", "multiplier", "amount"):
-        d[k] = round(float(d.get(k) or 0), 2)
+    d["amount"] = round(float(d.get("amount") or 0), 2)
+    d["tier"] = int(d.get("tier") or 0)
+    for k in ("batch_no", "start_time", "end_time", "note", "operator"):
+        d[k] = d.get(k) or ""
+    # 旧版（v6）加班记录没有批次号，前端按只读旧记录展示
+    d["legacy"] = not bool(d.get("batch_no"))
     return d
 
 
-def validate_overtime(data, partial=False):
-    f = {}
-    if not partial or "person_name" in data:
-        name = str(data.get("person_name") or "").strip()
-        if not name:
-            raise ValueError("请填写加班人员姓名")
-        f["person_name"] = name[:30]
-    if not partial or "work_date" in data:
-        f["work_date"] = _parse_date_str(data.get("work_date"), "加班日期").isoformat()
-    if not partial or "ot_type" in data:
-        t = str(data.get("ot_type") or "").strip() or "工作日"
-        if t not in OT_TYPES:
-            raise ValueError("加班类型只能是 工作日 / 休息日 / 法定节假日")
-        f["ot_type"] = t
-    if not partial or "hours" in data:
-        try:
-            h = float(data.get("hours"))
-        except (TypeError, ValueError):
-            raise ValueError("加班时长必须是数字")
-        if h <= 0 or h > 24:
-            raise ValueError("加班时长应在 0～24 小时之间")
-        f["hours"] = round(h, 2)
-    if not partial or "base_rate" in data:
-        try:
-            r = float(data.get("base_rate"))
-        except (TypeError, ValueError):
-            raise ValueError("小时工资基数必须是数字")
-        if r < 0 or r > 100000:
-            raise ValueError("小时工资基数不正确")
-        f["base_rate"] = round(r, 2)
-    if not partial or "multiplier" in data:
-        raw = data.get("multiplier")
-        if raw in (None, ""):
-            t = f.get("ot_type") or str(data.get("ot_type") or "工作日")
-            mt = OT_TYPES.get(t, 1.5)
-        else:
-            try:
-                mt = float(raw)
-            except (TypeError, ValueError):
-                raise ValueError("倍率必须是数字")
-            if mt <= 0 or mt > 10:
-                raise ValueError("倍率应在 0～10 之间")
-        f["multiplier"] = round(mt, 2)
-    if not partial or "note" in data:
-        f["note"] = str(data.get("note") or "").strip()[:120]
-    return f
+def _ot_day_review(db, date):
+    row = db.execute("SELECT * FROM ot_day_reviews WHERE work_date = ?", (date,)).fetchone()
+    if row:
+        d = dict(row)
+    else:
+        d = {"work_date": date, "status": "unsubmitted", "submitted_by": "", "submitted_at": "",
+             "reviewed_by": "", "reviewed_at": "", "note": ""}
+    d["status_text"] = OT_DAY_STATUS_TEXT.get(d["status"], d["status"])
+    return d
 
 
-def _overtime_rows(db, month, keyword=""):
+def _ot_day_review_map(db, month):
+    return {r["work_date"]: dict(r) for r in db.execute(
+        "SELECT * FROM ot_day_reviews WHERE work_date LIKE ?", (month + "%",)).fetchall()}
+
+
+def _ot_reset_day_review(db, date):
+    """记录发生变动后重置当日提交状态：待确认/已驳回 → 待提交；已确认日期已在上层拦截。"""
+    cnt = db.execute("SELECT COUNT(*) FROM overtime_records WHERE work_date = ?", (date,)).fetchone()[0]
+    if cnt == 0:
+        db.execute("DELETE FROM ot_day_reviews WHERE work_date = ? AND status != 'approved'", (date,))
+    else:
+        db.execute("DELETE FROM ot_day_reviews WHERE work_date = ? AND status != 'approved'", (date,))
+
+
+def _ot_ensure_day_unlocked(db, date):
+    rv = _ot_day_review(db, date)
+    if rv["status"] == "approved":
+        raise ValueError(f"{date} 的日加补贴汇总已由管理员确认，不能再修改")
+    return rv
+
+
+def _ot_roster_names(db):
+    return {r["name"] for r in db.execute("SELECT name FROM ot_persons").fetchall()}
+
+
+def _ot_validate_persons(db, data):
+    raw = data.get("persons")
+    if raw is None and data.get("person_name"):
+        raw = [data.get("person_name")]
+    if not isinstance(raw, list):
+        raise ValueError("请选择补贴人员")
+    names = []
+    for x in raw:
+        nm = str(x or "").strip()[:30]
+        if nm and nm not in names:
+            names.append(nm)
+    if not names:
+        raise ValueError("请至少勾选一名补贴人员")
+    roster = _ot_roster_names(db)
+    missing = [n for n in names if n not in roster]
+    if missing:
+        raise ValueError("以下人员不在人员名单中，请先在“人员名单”录入：" + "、".join(missing))
+    return names
+
+
+def _ot_parse_payload(db, data):
+    work_date = _parse_date_str(data.get("work_date"), "补贴日期").isoformat()
+    ot_type = str(data.get("type") or data.get("ot_type") or "日加补贴").strip()
+    amount, tier, s_txt, e_txt, desc = calc_subsidy(ot_type, data.get("start_time"), data.get("end_time"))
+    persons = _ot_validate_persons(db, data)
+    note = str(data.get("note") or "").strip()[:120]
+    return {"work_date": work_date, "ot_type": ot_type, "amount": amount, "tier": tier,
+            "start_time": s_txt, "end_time": e_txt, "desc": desc, "persons": persons, "note": note}
+
+
+def _overtime_rows(db, month, keyword="", date=None):
     sql = "SELECT * FROM overtime_records WHERE work_date LIKE ?"
     params = [month + "%"]
+    if date:
+        sql += " AND work_date = ?"
+        params.append(date)
     if keyword:
-        sql += " AND (person_name LIKE ? OR note LIKE ?)"
+        sql += " AND (person_name LIKE ? OR note LIKE ? OR ot_type LIKE ?)"
         like = "%" + keyword + "%"
-        params += [like, like]
+        params += [like, like, like]
     sql += " ORDER BY work_date DESC, id DESC"
     return db.execute(sql, params).fetchall()
 
 
-def _overtime_summary(records):
-    total_hours = round(sum(r["hours"] for r in records), 2)
+def _ot_summary(records, day_map):
     total_amount = round(sum(r["amount"] for r in records), 2)
-    by_person = {}
+    approved = round(sum(r["amount"] for r in records
+                         if day_map.get(r["work_date"], {}).get("status") == "approved"), 2)
+    by_person, by_type = {}, {}
     for r in records:
-        b = by_person.setdefault(r["person_name"], {"key": r["person_name"], "count": 0, "hours": 0.0, "amount": 0.0})
+        b = by_person.setdefault(r["person_name"], {"key": r["person_name"], "count": 0, "amount": 0.0})
         b["count"] += 1
-        b["hours"] = round(b["hours"] + r["hours"], 2)
         b["amount"] = round(b["amount"] + r["amount"], 2)
+        t = by_type.setdefault(r["ot_type"], {"key": r["ot_type"], "count": 0, "amount": 0.0})
+        t["count"] += 1
+        t["amount"] = round(t["amount"] + r["amount"], 2)
     return {
         "count": len(records),
-        "total_hours": total_hours,
         "total_amount": total_amount,
+        "approved_amount": approved,
+        "pending_amount": round(total_amount - approved, 2),
         "by_person": sorted(by_person.values(), key=lambda x: (-x["amount"], x["key"])),
+        "by_type": sorted(by_type.values(), key=lambda x: (-x["amount"], x["key"])),
     }
+
+
+def _ot_days(db, month, records):
+    by_date = {}
+    for r in records:
+        b = by_date.setdefault(r["work_date"], {"count": 0, "total_amount": 0.0})
+        b["count"] += 1
+        b["total_amount"] = round(b["total_amount"] + r["amount"], 2)
+    dates = set(by_date.keys())
+    for rv in db.execute("SELECT work_date FROM ot_day_reviews WHERE work_date LIKE ?", (month + "%",)).fetchall():
+        dates.add(rv["work_date"])
+    days = []
+    for date in sorted(dates, reverse=True):
+        rv = _ot_day_review(db, date)
+        rec = by_date.get(date, {"count": 0, "total_amount": 0.0})
+        days.append({
+            "date": date, "count": rec["count"], "total_amount": rec["total_amount"],
+            "status": rv["status"], "status_text": rv["status_text"],
+            "submitted_by": rv["submitted_by"], "submitted_at": rv["submitted_at"],
+            "reviewed_by": rv["reviewed_by"], "reviewed_at": rv["reviewed_at"], "note": rv["note"],
+        })
+    return days
 
 
 @app.get("/api/overtime")
@@ -2015,70 +2197,155 @@ def api_list_overtime():
     keyword = (request.args.get("keyword") or "").strip()
     db = get_db()
     records = [overtime_to_dict(r) for r in _overtime_rows(db, month, keyword)]
-    return jsonify({"ok": True, "month": month, "records": records, "summary": _overtime_summary(records)})
+    day_map = _ot_day_review_map(db, month)
+    for r in records:
+        st = day_map.get(r["work_date"], {}).get("status", "unsubmitted")
+        r["day_status"] = st
+        r["day_status_text"] = OT_DAY_STATUS_TEXT.get(st, st)
+    return jsonify({"ok": True, "month": month, "records": records,
+                    "summary": _ot_summary(records, day_map), "days": _ot_days(db, month, records)})
 
 
 @app.post("/api/overtime")
 @settle_required
 def api_create_overtime():
     data = request.get_json(silent=True) or {}
+    db = get_db()
     try:
-        f = validate_overtime(data)
+        f = _ot_parse_payload(db, data)
+        _ot_ensure_day_unlocked(db, f["work_date"])
     except ValueError as e:
         return jsonify({"ok": False, "error": str(e)}), 400
-    amount = round(f["hours"] * f["base_rate"] * f["multiplier"], 2)
+    batch_no = uuid.uuid4().hex[:12]
     ts = now()
-    db = get_db()
-    cur = db.execute(
-        """INSERT INTO overtime_records (person_name, work_date, ot_type, hours, base_rate, multiplier,
-                                        amount, note, operator, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (f["person_name"], f["work_date"], f["ot_type"], f["hours"], f["base_rate"],
-         f["multiplier"], amount, f["note"], session.get("username", ""), ts, ts),
-    )
+    ids = []
+    for nm in f["persons"]:
+        cur = db.execute(
+            """INSERT INTO overtime_records
+               (person_name, work_date, ot_type, hours, base_rate, multiplier, amount, note, operator,
+                created_at, updated_at, batch_no, start_time, end_time, tier)
+               VALUES (?, ?, ?, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (nm, f["work_date"], f["ot_type"], f["amount"], f["note"], session.get("username", ""),
+             ts, ts, batch_no, f["start_time"], f["end_time"], f["tier"]),
+        )
+        ids.append(cur.lastrowid)
+    _ot_reset_day_review(db, f["work_date"])
     db.commit()
-    row = db.execute("SELECT * FROM overtime_records WHERE id = ?", (cur.lastrowid,)).fetchone()
-    return jsonify({"ok": True, "record": overtime_to_dict(row)})
+    rows = [overtime_to_dict(db.execute("SELECT * FROM overtime_records WHERE id = ?", (i,)).fetchone()) for i in ids]
+    return jsonify({"ok": True, "batch_no": batch_no, "records": rows,
+                    "amount_per_person": f["amount"],
+                    "total_amount": round(f["amount"] * len(f["persons"]), 2),
+                    "tier": f["tier"], "desc": f["desc"]})
+
+
+@app.put("/api/overtime/batch/<batch_no>")
+@settle_required
+def api_update_overtime_batch(batch_no):
+    db = get_db()
+    old = db.execute("SELECT * FROM overtime_records WHERE batch_no = ? ORDER BY id", (batch_no,)).fetchall()
+    if not old:
+        return jsonify({"ok": False, "error": "补贴批次不存在"}), 404
+    old_dates = {r["work_date"] for r in old}
+    try:
+        f = _ot_parse_payload(db, request.get_json(silent=True) or {})
+        for d in old_dates | {f["work_date"]}:
+            _ot_ensure_day_unlocked(db, d)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    created_at = old[0]["created_at"]
+    db.execute("DELETE FROM overtime_records WHERE batch_no = ?", (batch_no,))
+    ts = now()
+    ids = []
+    for nm in f["persons"]:
+        cur = db.execute(
+            """INSERT INTO overtime_records
+               (person_name, work_date, ot_type, hours, base_rate, multiplier, amount, note, operator,
+                created_at, updated_at, batch_no, start_time, end_time, tier)
+               VALUES (?, ?, ?, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (nm, f["work_date"], f["ot_type"], f["amount"], f["note"], old[0]["operator"],
+             created_at, ts, batch_no, f["start_time"], f["end_time"], f["tier"]),
+        )
+        ids.append(cur.lastrowid)
+    for d in old_dates | {f["work_date"]}:
+        _ot_reset_day_review(db, d)
+    db.commit()
+    rows = [overtime_to_dict(db.execute("SELECT * FROM overtime_records WHERE id = ?", (i,)).fetchone()) for i in ids]
+    return jsonify({"ok": True, "batch_no": batch_no, "records": rows,
+                    "amount_per_person": f["amount"],
+                    "total_amount": round(f["amount"] * len(f["persons"]), 2),
+                    "tier": f["tier"], "desc": f["desc"]})
 
 
 @app.put("/api/overtime/<int:rid>")
 @settle_required
 def api_update_overtime(rid):
-    data = request.get_json(silent=True) or {}
     db = get_db()
     row = db.execute("SELECT * FROM overtime_records WHERE id = ?", (rid,)).fetchone()
     if not row:
-        return jsonify({"ok": False, "error": "加班记录不存在"}), 404
+        return jsonify({"ok": False, "error": "补贴记录不存在"}), 404
+    if not row["batch_no"]:
+        return jsonify({"ok": False, "error": "旧版加班记录不支持修改，可删除后按日加补贴重新登记"}), 400
+    data = request.get_json(silent=True) or {}
+    merged = {
+        "work_date": data.get("work_date", row["work_date"]),
+        "type": data.get("type") or data.get("ot_type") or row["ot_type"],
+        "start_time": data.get("start_time", row["start_time"]),
+        "end_time": data.get("end_time", row["end_time"]),
+        "persons": [data.get("person_name", row["person_name"])],
+        "note": data.get("note", row["note"]),
+    }
     try:
-        f = validate_overtime(data, partial=True)
+        f = _ot_parse_payload(db, merged)
+        for d in (row["work_date"], f["work_date"]):
+            _ot_ensure_day_unlocked(db, d)
     except ValueError as e:
         return jsonify({"ok": False, "error": str(e)}), 400
-    merged = dict(row)
-    merged.update(f)
-    # 仅改类型未传倍率时，自动按类型重算标准倍率
-    if f.get("ot_type") and "multiplier" not in f and f["ot_type"] != row["ot_type"]:
-        merged["multiplier"] = OT_TYPES[f["ot_type"]]
-    merged["amount"] = round(float(merged["hours"]) * float(merged["base_rate"]) * float(merged["multiplier"]), 2)
     db.execute(
-        """UPDATE overtime_records SET person_name=?, work_date=?, ot_type=?, hours=?, base_rate=?,
-           multiplier=?, amount=?, note=?, updated_at=? WHERE id=?""",
-        (merged["person_name"], merged["work_date"], merged["ot_type"], round(float(merged["hours"]), 2),
-         round(float(merged["base_rate"]), 2), round(float(merged["multiplier"]), 2),
-         merged["amount"], merged.get("note") or "", now(), rid),
+        """UPDATE overtime_records SET person_name=?, work_date=?, ot_type=?, amount=?, note=?,
+           start_time=?, end_time=?, tier=?, updated_at=? WHERE id=?""",
+        (f["persons"][0], f["work_date"], f["ot_type"], f["amount"], f["note"],
+         f["start_time"], f["end_time"], f["tier"], now(), rid),
     )
+    for d in (row["work_date"], f["work_date"]):
+        _ot_reset_day_review(db, d)
     db.commit()
     row = db.execute("SELECT * FROM overtime_records WHERE id = ?", (rid,)).fetchone()
     return jsonify({"ok": True, "record": overtime_to_dict(row)})
+
+
+@app.delete("/api/overtime/batch/<batch_no>")
+@settle_required
+def api_delete_overtime_batch(batch_no):
+    db = get_db()
+    rows = db.execute("SELECT * FROM overtime_records WHERE batch_no = ?", (batch_no,)).fetchall()
+    if not rows:
+        return jsonify({"ok": False, "error": "补贴批次不存在"}), 404
+    dates = {r["work_date"] for r in rows}
+    try:
+        for d in dates:
+            _ot_ensure_day_unlocked(db, d)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    db.execute("DELETE FROM overtime_records WHERE batch_no = ?", (batch_no,))
+    for d in dates:
+        _ot_reset_day_review(db, d)
+    db.commit()
+    return jsonify({"ok": True, "deleted": len(rows)})
 
 
 @app.delete("/api/overtime/<int:rid>")
 @settle_required
 def api_delete_overtime(rid):
     db = get_db()
-    row = db.execute("SELECT id FROM overtime_records WHERE id = ?", (rid,)).fetchone()
+    row = db.execute("SELECT * FROM overtime_records WHERE id = ?", (rid,)).fetchone()
     if not row:
-        return jsonify({"ok": False, "error": "加班记录不存在"}), 404
+        return jsonify({"ok": False, "error": "补贴记录不存在"}), 404
+    try:
+        _ot_ensure_day_unlocked(db, row["work_date"])
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
     db.execute("DELETE FROM overtime_records WHERE id = ?", (rid,))
+    _ot_reset_day_review(db, row["work_date"])
     db.commit()
     return jsonify({"ok": True})
 
@@ -2090,18 +2357,219 @@ def api_overtime_export():
     if not MONTH_RE.match(month):
         return jsonify({"ok": False, "error": "月份格式应为 YYYY-MM"}), 400
     keyword = (request.args.get("keyword") or "").strip()
-    records = [overtime_to_dict(r) for r in _overtime_rows(get_db(), month, keyword)]
+    date = (request.args.get("date") or "").strip()
+    if date:
+        try:
+            date = _parse_date_str(date, "日期").isoformat()
+        except ValueError as e:
+            return jsonify({"ok": False, "error": str(e)}), 400
+    db = get_db()
+    records = [overtime_to_dict(r) for r in _overtime_rows(db, month, keyword, date or None)]
+    status_map = {}
     out = io.StringIO()
     w = csv.writer(out)
-    w.writerow(["日期", "姓名", "加班类型", "倍率", "时长(小时)", "小时基数(元)", "加班费(元)", "备注", "登记人", "登记时间"])
+    w.writerow(["日期", "姓名", "类型", "开始时间", "结束时间", "档位", "金额(元)", "备注", "登记人", "登记时间", "日汇总状态"])
     for r in records:
-        w.writerow([r["work_date"], r["person_name"], r["ot_type"], r["multiplier"], r["hours"],
-                    r["base_rate"], r["amount"], r["note"], r["operator"], r["created_at"]])
+        d = r["work_date"]
+        if d not in status_map:
+            status_map[d] = _ot_day_review(db, d)["status_text"]
+        tier_txt = {0: "值班", 1: "一档+10", 2: "双档+20"}.get(r["tier"], "")
+        w.writerow([d, r["person_name"], r["ot_type"], r["start_time"], r["end_time"], tier_txt,
+                    r["amount"], r["note"], r["operator"], r["created_at"], status_map[d]])
+    data = "\ufeff" + out.getvalue()
+    fname = f"subsidy-{date}.csv" if date else f"subsidy-{month}.csv"
+    return Response(
+        data, mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+# ---------- 日加补贴人员名单（结算员提前录入，登记时直接勾选） ----------
+@app.get("/api/overtime/persons")
+@settle_required
+def api_list_ot_persons():
+    rows = get_db().execute("SELECT * FROM ot_persons ORDER BY id").fetchall()
+    return jsonify({"ok": True, "persons": [dict(r) for r in rows]})
+
+
+@app.post("/api/overtime/persons")
+@settle_required
+def api_add_ot_person():
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "").strip()
+    if not name:
+        return jsonify({"ok": False, "error": "请填写人员姓名"}), 400
+    if len(name) > 30:
+        return jsonify({"ok": False, "error": "姓名过长（最多 30 字）"}), 400
+    db = get_db()
+    if db.execute("SELECT id FROM ot_persons WHERE name = ?", (name,)).fetchone():
+        return jsonify({"ok": False, "error": "该人员已在名单中"}), 400
+    ts = now()
+    cur = db.execute("INSERT INTO ot_persons (name, created_at) VALUES (?, ?)", (name, ts))
+    db.commit()
+    return jsonify({"ok": True, "person": {"id": cur.lastrowid, "name": name, "created_at": ts}})
+
+
+@app.delete("/api/overtime/persons/<int:pid>")
+@settle_required
+def api_delete_ot_person(pid):
+    db = get_db()
+    row = db.execute("SELECT id FROM ot_persons WHERE id = ?", (pid,)).fetchone()
+    if not row:
+        return jsonify({"ok": False, "error": "人员不存在"}), 404
+    db.execute("DELETE FROM ot_persons WHERE id = ?", (pid,))
+    db.commit()
+    return jsonify({"ok": True})
+
+
+# ---------- 每日汇总表：结算员提交 → 管理员确认审核 ----------
+def _ot_day_summary(db, date):
+    rows = [overtime_to_dict(r) for r in db.execute(
+        "SELECT * FROM overtime_records WHERE work_date = ? ORDER BY id", (date,)).fetchall()]
+    rv = _ot_day_review(db, date)
+    by_person = {}
+    for r in rows:
+        b = by_person.setdefault(r["person_name"], {"name": r["person_name"], "count": 0, "amount": 0.0, "records": []})
+        b["count"] += 1
+        b["amount"] = round(b["amount"] + r["amount"], 2)
+        b["records"].append(r)
+    return {"date": date, "review": rv, "count": len(rows),
+            "total_amount": round(sum(r["amount"] for r in rows), 2),
+            "by_person": list(by_person.values()), "records": rows}
+
+
+@app.get("/api/overtime/day-summary")
+@settle_required
+def api_ot_day_summary():
+    try:
+        date = _parse_date_str(request.args.get("date"), "日期").isoformat()
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    return jsonify({"ok": True, "summary": _ot_day_summary(get_db(), date)})
+
+
+@app.get("/api/overtime/day-summary/export")
+@settle_required
+def api_ot_day_summary_export():
+    try:
+        date = _parse_date_str(request.args.get("date"), "日期").isoformat()
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    s = _ot_day_summary(get_db(), date)
+    rv = s["review"]
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["日加补贴每日汇总表", date])
+    w.writerow(["汇总状态", rv["status_text"], "提交人", rv["submitted_by"], "提交时间", rv["submitted_at"],
+                "确认人", rv["reviewed_by"], "确认时间", rv["reviewed_at"], "备注", rv["note"]])
+    w.writerow([])
+    w.writerow(["按人汇总"])
+    w.writerow(["姓名", "人次", "金额(元)"])
+    for p in s["by_person"]:
+        w.writerow([p["name"], p["count"], p["amount"]])
+    w.writerow(["合计", s["count"], s["total_amount"]])
+    w.writerow([])
+    w.writerow(["明细"])
+    w.writerow(["日期", "姓名", "类型", "开始时间", "结束时间", "档位", "金额(元)", "备注", "登记人", "登记时间"])
+    for r in s["records"]:
+        tier_txt = {0: "值班", 1: "一档+10", 2: "双档+20"}.get(r["tier"], "")
+        w.writerow([r["work_date"], r["person_name"], r["ot_type"], r["start_time"], r["end_time"], tier_txt,
+                    r["amount"], r["note"], r["operator"], r["created_at"]])
     data = "\ufeff" + out.getvalue()
     return Response(
         data, mimetype="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="overtime-{month}.csv"'},
+        headers={"Content-Disposition": f'attachment; filename="subsidy-day-{date}.csv"'},
     )
+
+
+@app.post("/api/overtime/day-review")
+@settle_required
+def api_submit_ot_day():
+    data = request.get_json(silent=True) or {}
+    try:
+        date = _parse_date_str(data.get("date"), "日期").isoformat()
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    db = get_db()
+    cnt = db.execute("SELECT COUNT(*) FROM overtime_records WHERE work_date = ?", (date,)).fetchone()[0]
+    if cnt == 0:
+        return jsonify({"ok": False, "error": "该日暂无补贴记录，无法提交"}), 400
+    rv = _ot_day_review(db, date)
+    if rv["status"] == "approved":
+        return jsonify({"ok": False, "error": "该日汇总已由管理员确认，无需重复提交"}), 400
+    ts = now()
+    db.execute(
+        """INSERT INTO ot_day_reviews (work_date, status, submitted_by, submitted_at, reviewed_by, reviewed_at, note)
+           VALUES (?, 'pending', ?, ?, '', '', '')
+           ON CONFLICT(work_date) DO UPDATE SET status='pending', submitted_by=excluded.submitted_by,
+               submitted_at=excluded.submitted_at, reviewed_by='', reviewed_at='', note=''""",
+        (date, session.get("username"), ts),
+    )
+    db.commit()
+    return jsonify({"ok": True, "review": _ot_day_review(db, date)})
+
+
+def _ot_review_day_action(date, action):
+    try:
+        date = _parse_date_str(date, "日期").isoformat()
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    db = get_db()
+    cnt = db.execute("SELECT COUNT(*) FROM overtime_records WHERE work_date = ?", (date,)).fetchone()[0]
+    if cnt == 0:
+        return jsonify({"ok": False, "error": "该日暂无补贴记录"}), 400
+    rv = _ot_day_review(db, date)
+    if rv["status"] == "approved":
+        return jsonify({"ok": False, "error": "该日汇总已确认"}), 400
+    if rv["status"] != "pending":
+        return jsonify({"ok": False, "error": "该日汇总尚未提交，或已驳回待结算员修改"}), 400
+    data = request.get_json(silent=True) or {}
+    note = str(data.get("note") or "").strip()[:200]
+    if action == "reject":
+        if not note:
+            return jsonify({"ok": False, "error": "请填写驳回原因"}), 400
+        status = "rejected"
+    else:
+        status = "approved"
+    ts = now()
+    db.execute(
+        "UPDATE ot_day_reviews SET status=?, reviewed_by=?, reviewed_at=?, note=? WHERE work_date=?",
+        (status, session.get("username"), ts, note, date),
+    )
+    db.commit()
+    return jsonify({"ok": True, "review": _ot_day_review(db, date)})
+
+
+@app.post("/api/overtime/day-review/<date>/approve")
+@admin_required
+def api_approve_ot_day(date):
+    return _ot_review_day_action(date, "approve")
+
+
+@app.post("/api/overtime/day-review/<date>/reject")
+@admin_required
+def api_reject_ot_day(date):
+    return _ot_review_day_action(date, "reject")
+
+
+@app.post("/api/overtime/day-review/<date>/reopen")
+@admin_required
+def api_reopen_ot_day(date):
+    """管理员撤销当日汇总确认（用于更正后重新修改/提交/审核）。"""
+    try:
+        date = _parse_date_str(date, "日期").isoformat()
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    db = get_db()
+    rv = _ot_day_review(db, date)
+    if rv["status"] != "approved":
+        return jsonify({"ok": False, "error": "仅已确认的汇总可撤销确认"}), 400
+    db.execute(
+        "UPDATE ot_day_reviews SET status='unsubmitted', reviewed_by='', reviewed_at='', note=? WHERE work_date=?",
+        (f"管理员撤销确认（{session.get('username')}）", date),
+    )
+    db.commit()
+    return jsonify({"ok": True, "review": _ot_day_review(db, date)})
 
 
 @app.delete("/api/temp-orders/<int:order_id>")
@@ -2132,6 +2600,7 @@ def stocktake_to_dict(row, db, with_items=True):
     for k in ("profit_qty", "loss_qty", "profit_value", "loss_value"):
         d[k] = round(float(d.get(k) or 0), 2)
     d["kind_label"] = "餐具" if d.get("kind") == "tableware" else "酒水"
+    d["rooms"] = list(STOCKTAKE_ROOMS) if d.get("kind") == "tableware" else []
     if with_items:
         if d.get("kind") == "tableware":
             sql = """SELECT s.*, COALESCE(NULLIF(s.photo, ''), t.photo, '') AS cur_photo
@@ -2151,6 +2620,18 @@ def stocktake_to_dict(row, db, with_items=True):
             for k in ("book_qty", "actual_qty", "diff", "price", "diff_value"):
                 it[k] = round(float(it.get(k) or 0), 2)
             it["counted"] = bool(it.get("counted"))
+            # 餐具盘点：分厅房实盘数（JSON 对象 room -> qty）
+            rc = {}
+            try:
+                raw_rc = json.loads(it.get("room_counts") or "{}")
+                if isinstance(raw_rc, dict):
+                    for room, q in raw_rc.items():
+                        if room in STOCKTAKE_ROOMS:
+                            rc[room] = int(round(float(q or 0)))
+            except (ValueError, TypeError):
+                rc = {}
+            it["room_counts"] = rc
+            it.pop("cur_photo", None)
             items.append(it)
         d["items"] = items
         d["item_count"] = len(items)
@@ -2163,12 +2644,13 @@ def stocktake_to_dict(row, db, with_items=True):
 
 
 def _apply_stocktake_actuals(db, st, data):
-    """把提交的实盘数量写入盘点明细（不修改库存）。"""
+    """把实盘数量写入盘点明细（不修改库存）。餐具支持按厅房分别录入 room_counts，自动汇总合计。"""
     raw = data.get("items")
     if raw is None:
         raw = []
     if not isinstance(raw, list):
         raise ValueError("盘点数据格式错误")
+    is_tw = st["kind"] == "tableware"
     rows = db.execute("SELECT * FROM stocktake_items WHERE stocktake_id = ?", (st["id"],)).fetchall()
     detail = {r["id"]: r for r in rows}
     for it in raw:
@@ -2181,6 +2663,40 @@ def _apply_stocktake_actuals(db, st, data):
         if rid not in detail:
             continue
         r = detail[rid]
+        if is_tw and "room_counts" in it:
+            # 分厅房盘点：各厅房实盘数之和 = 实盘合计；全部留空视为未盘
+            rc_raw = it.get("room_counts")
+            if rc_raw is None:
+                rc_raw = {}
+            if not isinstance(rc_raw, dict):
+                raise ValueError(f"{r['item_name']}：分厅房数量格式错误")
+            clean = {}
+            for room, q in rc_raw.items():
+                room = str(room or "").strip()
+                if room not in STOCKTAKE_ROOMS:
+                    raise ValueError(f"{r['item_name']}：未知厅房 {room}")
+                if q is None or str(q).strip() == "":
+                    continue
+                try:
+                    v = parse_int_qty(q, f"{room}实盘数量", minimum=0)
+                except ValueError as e:
+                    raise ValueError(f"{r['item_name']}：{e}")
+                clean[room] = int(v)
+            if not clean:
+                db.execute(
+                    """UPDATE stocktake_items SET room_counts='{}', actual_qty=?, diff=0, diff_value=0, counted=0
+                       WHERE id=?""",
+                    (r["book_qty"], rid),
+                )
+                continue
+            actual = round(sum(clean.values()), 2)
+            diff = round(actual - r["book_qty"], 2)
+            price = float(r["price"] or 0)
+            db.execute(
+                "UPDATE stocktake_items SET room_counts=?, actual_qty=?, diff=?, diff_value=?, counted=1 WHERE id=?",
+                (json.dumps(clean, ensure_ascii=False), actual, diff, round(diff * price, 2), rid),
+            )
+            continue
         try:
             actual = parse_int_qty(it.get("actual_qty", r["actual_qty"]), "实盘数量", minimum=0)
         except ValueError as e:
@@ -2386,10 +2902,20 @@ def api_export_stocktake(sid):
                 "已完成" if d["status"] == "done" else "进行中", d["operator"], d["created_at"],
                 d["finished_at"] or "", d["note"]])
     w.writerow([])
-    w.writerow(["名称", "分类", "规格", "单位", "账面数", "实盘数", "盈亏数量", "单价", "盈亏金额", "是否已盘"])
-    for it in d["items"]:
-        w.writerow([it["item_name"], it["category"], it["spec"], it["unit"], it["book_qty"],
-                    it["actual_qty"], it["diff"], it["price"], it["diff_value"], "是" if it["counted"] else "否"])
+    if d["kind"] == "tableware":
+        # 餐具：分厅房实盘明细 + 实盘合计 + 盈亏
+        w.writerow(["名称", "分类", "规格", "单位", "账面数"] + list(STOCKTAKE_ROOMS) +
+                   ["实盘合计", "盈亏数量", "是否已盘"])
+        for it in d["items"]:
+            rc = it.get("room_counts") or {}
+            w.writerow([it["item_name"], it["category"], it["spec"], it["unit"], it["book_qty"]] +
+                       [rc.get(rm, "") for rm in STOCKTAKE_ROOMS] +
+                       [it["actual_qty"], it["diff"], "是" if it["counted"] else "否"])
+    else:
+        w.writerow(["名称", "分类", "规格", "单位", "账面数", "实盘数", "盈亏数量", "单价", "盈亏金额", "是否已盘"])
+        for it in d["items"]:
+            w.writerow([it["item_name"], it["category"], it["spec"], it["unit"], it["book_qty"],
+                        it["actual_qty"], it["diff"], it["price"], it["diff_value"], "是" if it["counted"] else "否"])
     w.writerow([])
     w.writerow(["盘盈数量", d["profit_qty"], "盘盈金额", d["profit_value"],
                 "盘亏数量", d["loss_qty"], "盘亏金额", d["loss_value"]])
@@ -2427,12 +2953,18 @@ def row_to_tableware(r):
 
 def validate_tableware_data(data, partial=False):
     fields = {}
-    for k, default in (("name", ""), ("category", ""), ("spec", ""), ("location", ""), ("note", "")):
+    for k, default in (("name", ""), ("spec", ""), ("location", ""), ("note", "")):
         if not partial or k in data:
             v = str(data.get(k, default) or "").strip()
             if k == "name" and not v:
                 raise ValueError("餐具名称不能为空")
             fields[k] = v[:120] if k == "name" else v[:80]
+    # v1.0.1：分类固定为 餐厅 / 客房 / 其他（下拉选择）
+    if not partial or "category" in data:
+        cat = str(data.get("category") or "").strip() or "其他"
+        if cat not in TABLEWARE_CATEGORIES:
+            raise ValueError("餐具分类只能是 餐厅 / 客房 / 其他")
+        fields["category"] = cat
     if not partial or "unit" in data:
         fields["unit"] = (str(data.get("unit", "个") or "").strip() or "个")[:10]
     for k, label in (("quantity", "数量"), ("low_stock_threshold", "低库存阈值")):
@@ -2452,7 +2984,13 @@ def api_list_tableware():
         "total_qty": round(sum(it["quantity"] for it in items), 2),
         "low_count": sum(1 for it in items if it["low"]),
     }
-    return jsonify({"ok": True, "items": items, "stats": stats})
+    # 存放位置记忆：按最近使用排序的历史位置，供录入时下拉选择
+    locations = [r["location"] for r in db.execute(
+        """SELECT location, MAX(id) AS mid FROM tableware_items
+           WHERE location != '' GROUP BY location ORDER BY mid DESC LIMIT 40"""
+    ).fetchall()]
+    return jsonify({"ok": True, "items": items, "stats": stats,
+                    "meta": {"categories": TABLEWARE_CATEGORIES, "locations": locations}})
 
 
 @app.post("/api/tableware")

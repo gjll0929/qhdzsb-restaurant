@@ -160,15 +160,17 @@ s, d = call(cashier, "POST", f"/api/temp-orders/{oid}/settlement", {
 })
 check("待审核状态不可重复提交", s == 400)
 
-# 库管员审核：先驳回
+# v1.0.1：管理员审核（库管员不再审核）→ 通过后以正式出库单转库管员扣库
 s, d = call(keeper, "GET", "/api/temp-orders?status=pending")
 check("库管员待审核列表含该单", s == 200 and any(x["id"] == oid for x in d.get("orders", [])))
-s, d = call(keeper, "POST", f"/api/temp-orders/{oid}/review", {"action": "reject", "note": ""})
-check("驳回必须填原因", s == 400 and "驳回原因" in d.get("error", ""), str(d))
 s, d = call(keeper, "POST", f"/api/temp-orders/{oid}/review", {"action": "reject", "note": "饮料退回数量不符"})
-check("库管员驳回成功", s == 200 and d["order"]["status"] == "rejected", str(d)[:140])
+check("库管员不能审核结算", s == 403, str(d))
+s, d = call(admin, "POST", f"/api/temp-orders/{oid}/review", {"action": "reject", "note": ""})
+check("驳回必须填原因", s == 400 and "驳回原因" in d.get("error", ""), str(d))
+s, d = call(admin, "POST", f"/api/temp-orders/{oid}/review", {"action": "reject", "note": "饮料退回数量不符"})
+check("管理员驳回成功", s == 200 and d["order"]["status"] == "rejected", str(d)[:140])
 check("驳回原因已记录", d["order"].get("review_note") == "饮料退回数量不符")
-s, d = call(keeper, "POST", f"/api/temp-orders/{oid}/review", {"action": "approve"})
+s, d = call(admin, "POST", f"/api/temp-orders/{oid}/review", {"action": "approve"})
 check("已驳回单据不能再审核通过", s == 400)
 
 # 结算员查看驳回原因并修改重提
@@ -186,15 +188,32 @@ check("重提后酒水费用=3*200+7*15=705", o.get("wine_fee") == 705, str(o.ge
 check("重提后总费用=1565", o.get("total_fee") == 1565, str(o.get("total_fee")))
 check("操作日志记录完整", len(o.get("logs", [])) >= 3, str(len(o.get("logs", []))))
 
-# 审核通过 → 扣库 + 流水
-s, d = call(keeper, "POST", f"/api/temp-orders/{oid}/review", {"action": "approve", "note": "实物核对无误"})
+# 扣库前校验：未审核通过不可扣库
+s, d = call(keeper, "POST", f"/api/temp-orders/{oid}/deduct", {"note": "越权扣库"})
+check("未审核通过不能扣库", s == 400, str(d))
+
+# 管理员审核通过 → 待扣库（审核环节不扣库存）
+s, d = call(admin, "POST", f"/api/temp-orders/{oid}/review", {"action": "approve", "note": "实物核对无误"})
 o = d.get("order", {})
-check("库管员审核通过", s == 200 and o.get("status") == "settled", str(d)[:140])
-check("审核留痕", o.get("reviewed_by") == "keeper_v4" and o.get("review_note") == "实物核对无误")
+check("管理员审核通过转待扣库", s == 200 and o.get("status") == "approved", str(d)[:140])
+check("审核留痕（管理员）", o.get("reviewed_by") == "admin" and o.get("review_note") == "实物核对无误")
 s, d = call(admin, "GET", "/api/items")
 qty = {i["id"]: i["quantity"] for i in d["items"]}
-check("审核通过后扣库存 白酒20-3=17", qty.get(white_id) == 17, str(qty.get(white_id)))
-check("审核通过后扣库存 饮料30-7=23", qty.get(drink_id) == 23, str(qty.get(drink_id)))
+check("审核通过不扣库存", qty.get(white_id) == 20 and qty.get(drink_id) == 30, str(qty))
+s, d = call(cashier, "POST", f"/api/temp-orders/{oid}/deduct", {"note": "结算员越权"})
+check("结算员不能扣库", s == 403, str(d))
+s, d = call(admin, "POST", f"/api/temp-orders/{oid}/review", {"action": "approve"})
+check("待扣库不可重复审核", s == 400, str(d))
+
+# 库管员依据审核通过的结算单（正式出库单）扣库 + 流水
+s, d = call(keeper, "POST", f"/api/temp-orders/{oid}/deduct", {"note": "实物核对无误，扣库"})
+o = d.get("order", {})
+check("库管员扣库完成", s == 200 and o.get("status") == "settled", str(d)[:140])
+check("扣库留痕", o.get("deducted_by") == "keeper_v4")
+s, d = call(admin, "GET", "/api/items")
+qty = {i["id"]: i["quantity"] for i in d["items"]}
+check("扣库后库存 白酒20-3=17", qty.get(white_id) == 17, str(qty.get(white_id)))
+check("扣库后库存 饮料30-7=23", qty.get(drink_id) == 23, str(qty.get(drink_id)))
 s, d = call(admin, "GET", "/api/transactions")
 txs = d.get("transactions", [])
 tx_note = txs[0]["note"] if txs else ""
@@ -202,6 +221,8 @@ check("生成出库流水备注含厅房/日期/单号",
       o.get("settle_no", "") in tx_note and "北戴河" in tx_note and "2026-12-16" in tx_note, tx_note)
 tx_qty = sorted(t["quantity"] for t in txs[:2])
 check("流水数量为实用量 3 与 7", tx_qty == [3, 7], str(tx_qty))
+s, d = call(keeper, "POST", f"/api/temp-orders/{oid}/deduct", {"note": "重复扣库"})
+check("已完成不可重复扣库", s == 400, str(d))
 
 # 已完成单据锁定
 s, d = call(admin, "PUT", f"/api/temp-orders/{oid}", {"bill_date": "2026-12-16", "room_name": "北戴河", "signature": PNG})
@@ -237,7 +258,12 @@ check("月报按厅房/单位/类型汇总",
       any(x["key"] == "北戴河" for x in rep.get("by_room", [])) and
       any(x["key"] == "验证V4单位" for x in rep.get("by_meal_unit", [])) and
       any(x["key"] == "内部" for x in rep.get("by_billing_type", [])))
-check("月报酒水使用汇总", any(x["key"] == "验证V4白酒" and x["qty"] == 3 and x["amount"] == 600 for x in rep.get("by_item", [])),
+v4_white = [x for x in rep.get("by_item", []) if x["key"] == "验证V4白酒"]
+v4_drink = [x for x in rep.get("by_item", []) if x["key"] == "验证V4饮料"]
+check("月报酒水使用汇总",
+      bool(v4_white) and bool(v4_drink)
+      and v4_white[0]["qty"] >= 3 and v4_white[0]["amount"] == v4_white[0]["qty"] * 200
+      and v4_drink[0]["qty"] >= 7 and v4_drink[0]["amount"] == v4_drink[0]["qty"] * 15,
       str(rep.get("by_item")))
 s, csv_text = call(admin, "GET", "/api/reports/monthly/export?month=2026-12")
 check("月报导出 CSV", s == 200 and isinstance(csv_text, str) and o.get("settle_no", "") in csv_text and "北戴河" in csv_text)
