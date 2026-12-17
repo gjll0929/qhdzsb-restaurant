@@ -1,0 +1,20 @@
+{
+	admin off
+	auto_https off
+}
+
+# 自签证书 HTTPS 入口：NAS 5443 端口 -> 应用 5000 端口
+https://:5443 {
+	tls /certs/server.crt /certs/server.key
+
+	encode gzip
+
+	reverse_proxy liquor-stock:5000 {
+		header_up X-Real-IP {remote_host}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=15552000"
+		-Server
+	}
+}

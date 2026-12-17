@@ -9,10 +9,12 @@ import io
 import csv
 import json
 import gzip
+import time
 import uuid
 import base64
 import sqlite3
 import secrets
+import threading
 from datetime import datetime, timedelta
 from functools import wraps
 
@@ -20,6 +22,7 @@ from flask import (
     Flask, request, session, jsonify, Response,
     render_template, redirect, url_for, g, send_from_directory,
 )
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import generate_password_hash, check_password_hash
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
@@ -35,6 +38,12 @@ app = Flask(__name__, static_folder="static", template_folder="templates")
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024   # 单次提交上限，防止图片过大
 app.json.ensure_ascii = False                         # JSON 中文直出，响应更小更快
 app.json.compact = True
+# 会话 Cookie：禁止 JS 读取、跨站请求不携带（配合 HTTPS 反代暴露公网）
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+# 跑在 Caddy/Nginx 反代之后时，信任一层代理传来的 X-Forwarded-For / Proto / Host，
+# 这样登录限速能取到真实客户端 IP，request.is_secure 也正确。
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_port=1)
 
 # 静态资源版本号：文件一改自动变化，浏览器可放心长缓存
 def asset_version():
@@ -62,7 +71,10 @@ def hash_password(pw):
 
 @app.after_request
 def optimize_response(resp):
-    """静态长缓存 + 文本/JSON gzip 压缩，减少手机端加载时间。"""
+    """静态长缓存 + 文本/JSON gzip 压缩，减少手机端加载时间；附带基础安全响应头。"""
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    resp.headers.setdefault("Referrer-Policy", "same-origin")
     path = request.path
     if path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"
@@ -495,16 +507,75 @@ def login_page():
     return render_template("login.html", asset_ver=asset_version())
 
 
+# ----------------------------- 登录限速（公网暴露防护） -----------------------------
+# 同一 IP+账号 10 分钟内连续失败 8 次 → 锁 5 分钟；
+# 同一 IP 10 分钟内累计失败 30 次（防换着账号撞库）→ 锁 10 分钟。
+LOGIN_MAX_FAILS = int(os.environ.get("LOGIN_MAX_FAILS", "8"))
+LOGIN_IP_MAX_FAILS = int(os.environ.get("LOGIN_IP_MAX_FAILS", "30"))
+LOGIN_WINDOW = 600
+LOGIN_LOCK_SECONDS = 300
+LOGIN_IP_LOCK_SECONDS = 600
+
+_rl_lock = threading.Lock()
+_rl_records = {}   # key -> {"fails": n, "first": ts, "until": ts}
+
+
+def _rl_remaining(key, window):
+    """返回该 key 还需等待的秒数（0 表示未锁定）。"""
+    now = time.time()
+    with _rl_lock:
+        rec = _rl_records.get(key)
+        if not rec:
+            return 0
+        if rec["until"] > now:
+            return int(rec["until"] - now) + 1
+        if now - rec["first"] > window:
+            _rl_records.pop(key, None)
+        return 0
+
+
+def _rl_fail(key, max_fails, lock_seconds, window=LOGIN_WINDOW):
+    now = time.time()
+    with _rl_lock:
+        if len(_rl_records) > 2000:   # 防止长期运行内存无限增长
+            for k in [k for k, v in _rl_records.items() if v["until"] <= now and now - v["first"] > window]:
+                _rl_records.pop(k, None)
+        rec = _rl_records.get(key)
+        if not rec or now - rec["first"] > window:
+            rec = {"fails": 0, "first": now, "until": 0}
+        rec["fails"] += 1
+        if rec["fails"] >= max_fails:
+            rec["until"] = now + lock_seconds
+        _rl_records[key] = rec
+
+
+def _rl_reset(key):
+    with _rl_lock:
+        _rl_records.pop(key, None)
+
+
 # ----------------------------- 认证 API -----------------------------
 @app.post("/api/login")
 def api_login():
     data = request.get_json(silent=True) or {}
     username = (data.get("username") or "").strip()
     password = data.get("password") or ""
+    ip = request.remote_addr or "unknown"
+    ukey = "u:%s:%s" % (ip, username.lower())
+    ikey = "i:%s" % ip
+    wait = _rl_remaining(ukey, LOGIN_WINDOW) or _rl_remaining(ikey, LOGIN_WINDOW)
+    if wait:
+        return jsonify({"ok": False, "error": "尝试次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60)}), 429
     db = get_db()
     row = db.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
     if not row or not check_password_hash(row["password_hash"], password):
+        _rl_fail(ukey, LOGIN_MAX_FAILS, LOGIN_LOCK_SECONDS)
+        _rl_fail(ikey, LOGIN_IP_MAX_FAILS, LOGIN_IP_LOCK_SECONDS)
+        wait = _rl_remaining(ukey, LOGIN_WINDOW) or _rl_remaining(ikey, LOGIN_WINDOW)
+        if wait:
+            return jsonify({"ok": False, "error": "尝试次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60)}), 429
         return jsonify({"ok": False, "error": "用户名或密码错误"}), 401
+    _rl_reset(ukey)
     # 旧密码哈希透明升级为更快的 PBKDF2，下次登录更快
     if not row["password_hash"].startswith(PASSWORD_METHOD):
         try:
@@ -2513,6 +2584,9 @@ if __name__ == "__main__":
     try:
         from waitress import serve
         print(f" * 酒水库存服务已启动（多线程生产模式）: http://0.0.0.0:{port}", flush=True)
-        serve(app, host="0.0.0.0", port=port, threads=16, channel_timeout=60)
+        # clear_untrusted_proxy_headers=False：保留反代传来的 X-Forwarded-*，交给上面的 ProxyFix 解析，
+        # 这样经 Caddy HTTPS 反代进来的请求能拿到真实客户端 IP（登录限速按真实 IP 计数）。
+        serve(app, host="0.0.0.0", port=port, threads=16, channel_timeout=60,
+              clear_untrusted_proxy_headers=False)
     except ImportError:
         app.run(host="0.0.0.0", port=port, debug=False, threaded=True)

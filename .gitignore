@@ -1,5 +1,6 @@
 # 运行数据（真实库存、账号、签字照片）不上传
 data/
+certs/          # HTTPS 私钥与证书（只在 NAS 上保存，不进仓库）
 backups/
 *.db
 *.db-shm

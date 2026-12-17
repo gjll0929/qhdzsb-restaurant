@@ -12,3 +12,19 @@ services:
     environment:
       - PORT=5000
       - TZ=Asia/Shanghai
+
+  # C 方案：自签证书 HTTPS 反向代理（公网只映射 NAS 的 5443 端口到外网）
+  caddy:
+    image: caddy:2-alpine
+    container_name: liquor-stock-https
+    restart: unless-stopped
+    depends_on:
+      - liquor-stock
+    ports:
+      - "5443:5443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs/server.crt:/certs/server.crt:ro
+      - ./certs/server.key:/certs/server.key:ro
+    environment:
+      - TZ=Asia/Shanghai
