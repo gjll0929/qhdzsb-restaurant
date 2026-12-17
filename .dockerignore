@@ -6,6 +6,7 @@ test_v2.py
 test_v4.py
 test_v5.py
 test_v6.py
+test_v7.py
 preview/
 __pycache__/
 *.pyc

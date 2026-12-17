@@ -54,6 +54,8 @@ def inline_photos(obj):
 
 items_payload = inline_photos(items_payload)
 tw_payload = inline_photos(tw_payload)
+orders_payload = inline_photos(orders_payload)
+st_payload = inline_photos(st_payload)
 
 css = open(os.path.join(ROOT, "static", "style.css"), encoding="utf-8").read() + "\n" + \
       open(os.path.join(ROOT, "static", "app.css"), encoding="utf-8").read()
@@ -137,11 +139,11 @@ def write(name, extra="", src=None):
 
 write("demo_stock.html")
 write("demo_orders.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();},300);</script>')
-write("demo_neworder.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){document.getElementById("newOrderBtn").click();setTimeout(function(){document.getElementById("oe_addRow").click();},250);},250);},300);</script>')
+write("demo_neworder.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){document.getElementById("newOrderBtn").click();setTimeout(function(){document.getElementById("oe_addRow").click();},600);},600);},500);</script>')
 write("demo_settings.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="settings"]\').click();},300);</script>')
-write("demo_detail.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){var c=document.querySelectorAll(".order-card");if(c.length){c[0].click();}},450);},300);</script>')
+write("demo_detail.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){var c=document.querySelectorAll(".order-card");if(c.length){c[0].click();}},800);},500);</script>')
 # 审核页（待审核单据）
-write("demo_review.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){document.querySelector(\'[data-ostatus="pending"]\').click();setTimeout(function(){var c=document.querySelectorAll(".order-card");if(c.length){c[0].click();setTimeout(function(){var b=document.getElementById("odReview");if(b)b.click();},300);}},350);},250);},300);</script>')
+write("demo_review.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){document.querySelector(\'[data-ostatus="pending"]\').click();setTimeout(function(){var c=document.querySelectorAll(".order-card");if(c.length){c[0].click();setTimeout(function(){var b=document.getElementById("odReview");if(b)b.click();},500);}},700);},500);},500);</script>')
 # 日/周/月汇总
 write("demo_report.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){var b=document.getElementById("reportBtn");if(b)b.click();setTimeout(function(){var w=document.querySelector(\'#reportPeriodBar [data-period="week"]\');if(w)w.click();},350);},300);},300);</script>')
 write("demo_report_day.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="orders"]\').click();setTimeout(function(){var b=document.getElementById("reportBtn");if(b)b.click();},300);},300);</script>')
@@ -150,10 +152,12 @@ write("demo_overtime.html", '<script>setTimeout(function(){document.querySelecto
 write("demo_ot_modal.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="overtime"]\').click();setTimeout(function(){document.getElementById("otAddBtn").click();setTimeout(function(){document.getElementById("otQuickHours").querySelector(\'[data-othours="2"]\').click();},250);},350);},300);</script>', src=cashier_page)
 # 结算员：单据列表 + 费用结算
 write("demo_cashier.html", '<script>setTimeout(function(){},400);</script>', src=cashier_page)
-write("demo_fee.html", '<script>setTimeout(function(){setTimeout(function(){var c=document.querySelectorAll(".order-card");if(c.length){c[0].click();setTimeout(function(){var b=document.getElementById("odSettle");if(b)b.click();},350);}},300);},400);</script>', src=cashier_page)
+write("demo_fee.html", '<script>setTimeout(function(){setTimeout(function(){var c=document.querySelectorAll(".order-card");if(c.length){c[0].click();setTimeout(function(){var b=document.getElementById("odSettle");if(b)b.click();},500);}},700);},600);</script>', src=cashier_page)
 # v5：盘点列表 / 盘点详情 / 餐具页 / 餐具盘点（结算员）
 write("demo_stocktake.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="stocktake"]\').click();},300);</script>')
-write("demo_st_detail.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="stocktake"]\').click();setTimeout(function(){var c=document.querySelectorAll(".st-card");if(c.length){c[0].click();}},400);},300);</script>')
+write("demo_st_detail.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="stocktake"]\').click();setTimeout(function(){var c=document.querySelectorAll(".st-card");if(c.length){c[0].click();}},1000);},500);</script>')
 write("demo_tableware.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="tableware"]\').click();},300);</script>')
 write("demo_tw_stocktake.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="stocktake"]\').click();},300);</script>', src=cashier_page)
+write("demo_stockin.html", '<script>setTimeout(function(){var cs=document.querySelectorAll(".item-card");for(var i=0;i<cs.length;i++){if(cs[i].querySelector(".item-name").textContent.indexOf("飞天茅台")>=0){cs[i].querySelector(".act-in").click();break;}}},900);</script>')
+write("demo_tw_stockin.html", '<script>setTimeout(function(){document.querySelector(\'[data-tab="tableware"]\').click();setTimeout(function(){var cs=document.querySelectorAll("#twList .item-card");for(var i=0;i<cs.length;i++){if(cs[i].querySelector(".item-name").textContent.indexOf("骨碟")>=0){cs[i].querySelector(".act-in").click();break;}}},900);},500);</script>')
 print("demo html written")

@@ -606,7 +606,14 @@
     <div class="settings-section">
       <button class="btn btn-ghost btn-block" id="logoutBtn">退出登录</button>
     </div>
-    <p class="version-note">酒水库存系统 v6 · 局域网协同版</p>
+    <p class="version-note">酒水库存系统 v7 · 局域网协同版</p>
+  </div>
+
+  <!-- 商品大图预览（出入库 / 盘点核对用） -->
+  <div class="photo-viewer" id="photoViewer" aria-hidden="true">
+    <button class="pv-close" id="photoViewerClose" aria-label="关闭">✕</button>
+    <img id="photoViewerImg" alt="商品大图">
+    <div class="pv-cap" id="photoViewerCap"></div>
   </div>
 
   <!-- 提示 -->

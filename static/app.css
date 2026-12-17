@@ -700,3 +700,80 @@ textarea.field-input:focus { background: #fff; box-shadow: 0 0 0 3px rgba(0, 122
   font-size: 13.5px; color: var(--text-2); font-weight: 500;
 }
 .ot-preview b { font-size: 22px; color: var(--primary); font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* ===== v7：出入库 / 盘点 商品大图核对 ===== */
+.photo-viewer {
+  position: fixed; inset: 0; z-index: 300; display: none;
+  align-items: center; justify-content: center; padding: 26px;
+  background: rgba(10, 12, 16, .86);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+}
+.photo-viewer.show { display: flex; }
+.photo-viewer img {
+  max-width: 100%; max-height: 78vh; border-radius: 14px; object-fit: contain;
+  background: #fff; box-shadow: 0 14px 48px rgba(0, 0, 0, .5);
+}
+.pv-close {
+  position: absolute; top: max(18px, env(safe-area-inset-top)); right: 18px;
+  width: 40px; height: 40px; border-radius: 50%; border: none; cursor: pointer;
+  background: rgba(255, 255, 255, .18); color: #fff; font-size: 18px; line-height: 1;
+}
+.pv-close:active { opacity: .7; }
+.pv-cap {
+  position: absolute; left: 0; right: 0; bottom: max(22px, env(safe-area-inset-bottom));
+  text-align: center; padding: 0 24px; color: rgba(255, 255, 255, .9);
+  font-size: 14.5px; letter-spacing: .02em; text-shadow: 0 1px 8px rgba(0, 0, 0, .6);
+}
+
+/* 入库 / 餐具入库：大图 */
+.stock-photo {
+  position: relative; display: block; width: 100%; padding: 0; margin-bottom: 12px;
+  border: none; border-radius: 14px; overflow: hidden; background: #fff; cursor: zoom-in;
+  box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08);
+}
+.stock-photo img { display: block; width: 100%; height: 200px; object-fit: contain; background: #fff; }
+.stock-photo .sp-hint {
+  position: absolute; right: 8px; bottom: 8px; padding: 3px 8px; border-radius: 8px;
+  background: rgba(0, 0, 0, .55); color: #fff; font-size: 11.5px; font-weight: 500;
+}
+.stock-photo.placeholder {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 7px; height: 118px; cursor: default; background: var(--fill);
+  border: 1px dashed rgba(60, 60, 67, .22); color: var(--text-3);
+  font-size: 13px; text-align: center; padding: 0 16px; box-shadow: none;
+}
+.stock-photo.placeholder svg.ico { width: 28px; height: 28px; }
+.st-check-hint { margin-top: 8px; padding-top: 8px; border-top: .5px solid var(--separator); font-size: 12.5px; color: var(--text-3); }
+
+/* 通用缩略图 */
+.prod-thumb {
+  flex: 0 0 auto; width: 40px; height: 40px; padding: 0; border: none; border-radius: 9px;
+  overflow: hidden; background: var(--fill); display: inline-flex; align-items: center;
+  justify-content: center; cursor: zoom-in;
+}
+.prod-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.prod-thumb.placeholder { color: rgba(60, 60, 67, .28); cursor: default; }
+.prod-thumb svg.ico { width: 19px; height: 19px; }
+
+/* 出库单新建 / 编辑：每行商品照片 */
+.oe-row { grid-template-columns: 40px minmax(0, .95fr) minmax(0, 1.35fr) 54px 34px; align-items: end; }
+.oe-photo-cell { height: 38px; display: flex; align-items: center; justify-content: center; }
+.oe-photo-cell .prod-thumb {
+  width: 38px; height: 38px; border-radius: 9px; background: #fff;
+  box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08);
+}
+
+/* 结算行：商品照片 */
+.settle-row { grid-template-columns: 42px minmax(0, 1fr) 86px 58px; }
+.settle-row .sr-photo { display: flex; align-items: center; justify-content: center; }
+
+/* 单据详情 / 审核表：品名单元格内照片 */
+.td-prod { display: flex; align-items: center; gap: 8px; min-width: 0; text-align: left; }
+.td-prod .prod-thumb { width: 38px; height: 38px; border-radius: 9px; background: #fff; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08); }
+.td-prod > span { min-width: 0; word-break: break-all; }
+
+/* 盘点明细：照片 + 名称 */
+.st-item { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.st-item .prod-thumb { width: 42px; height: 42px; border-radius: 10px; background: #fff; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08); }
+.st-main { flex: 1; min-width: 0; }
+.settle-row .sr-amt { font-size: 11.5px; color: var(--text-3); margin-top: 3px; white-space: nowrap; font-variant-numeric: tabular-nums; }

@@ -228,6 +228,7 @@ def init_db():
             out_qty REAL NOT NULL,                  -- 出库数量
             return_qty REAL NOT NULL DEFAULT 0,     -- 退回数量（结算时填）
             used_qty REAL NOT NULL DEFAULT 0,       -- 实际使用量 = 出库 - 退回
+            photo TEXT NOT NULL DEFAULT '',         -- 商品照片快照（v7，用于出入库核对）
             FOREIGN KEY(order_id) REFERENCES temp_orders(id) ON DELETE CASCADE,
             FOREIGN KEY(item_id) REFERENCES items(id) ON DELETE SET NULL
         );
@@ -262,6 +263,7 @@ def init_db():
             price REAL NOT NULL DEFAULT 0,
             diff_value REAL NOT NULL DEFAULT 0,
             counted INTEGER NOT NULL DEFAULT 0,
+            photo TEXT NOT NULL DEFAULT '',         -- 商品照片快照（v7，盘点核对用）
             FOREIGN KEY(stocktake_id) REFERENCES stocktakes(id) ON DELETE CASCADE
         );
 
@@ -341,6 +343,12 @@ def init_db():
     toi_cols = [r[1] for r in db.execute("PRAGMA table_info(temp_order_items)").fetchall()]
     if "sale_price" not in toi_cols:
         db.execute("ALTER TABLE temp_order_items ADD COLUMN sale_price REAL NOT NULL DEFAULT 0")
+    # v7 商品照片快照（出入库 / 盘点核对）
+    if "photo" not in toi_cols:
+        db.execute("ALTER TABLE temp_order_items ADD COLUMN photo TEXT NOT NULL DEFAULT ''")
+    sti_cols = [r[1] for r in db.execute("PRAGMA table_info(stocktake_items)").fetchall()]
+    if "photo" not in sti_cols:
+        db.execute("ALTER TABLE stocktake_items ADD COLUMN photo TEXT NOT NULL DEFAULT ''")
     # v5 库存字段自动补列
     item_cols = [r[1] for r in db.execute("PRAGMA table_info(items)").fetchall()]
     for col, ddl in (
@@ -1058,7 +1066,7 @@ def order_to_dict(order, db, with_items=True):
     d["headcount"] = int(d.get("headcount") or 0)
     if with_items:
         rows = db.execute(
-            """SELECT t.*, COALESCE(i.sale_price, 0) AS cur_sale_price
+            """SELECT t.*, COALESCE(i.sale_price, 0) AS cur_sale_price, COALESCE(i.photo, '') AS cur_photo
                FROM temp_order_items t LEFT JOIN items i ON i.id = t.item_id
                WHERE t.order_id = ? ORDER BY t.id""",
             (order["id"],),
@@ -1067,9 +1075,13 @@ def order_to_dict(order, db, with_items=True):
         for r in rows:
             it = dict(r)
             cur = it.pop("cur_sale_price", 0) or 0
+            cur_photo = it.pop("cur_photo", "") or ""
             # 已提交结算的用结算时快照售价；未结算的显示当前售价（仅售价，绝不返回进价）
             if not it.get("sale_price"):
                 it["sale_price"] = round(float(cur), 2)
+            # 照片快照优先；旧单据未存快照时回退取商品当前照片
+            if not it.get("photo"):
+                it["photo"] = cur_photo
             items.append(it)
         d["items"] = items
         d["item_count"] = len(items)
@@ -1095,7 +1107,7 @@ def parse_out_items(raw_items, db):
         it = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
         if not it:
             raise ValueError(f"库存条目 {item_id} 不存在")
-        parsed.append((item_id, it["name"], it["category"], it["unit"], out_qty))
+        parsed.append((item_id, it["name"], it["category"], it["unit"], out_qty, it["photo"] or ""))
     return parsed
 
 
@@ -1177,11 +1189,11 @@ def api_create_temp_order():
         (bill_date, room_name, meal_unit, note, session.get("username"), ts, signature, json.dumps(photos)),
     )
     oid = cur.lastrowid
-    for item_id, name, category, unit, out_qty in parsed:
+    for item_id, name, category, unit, out_qty, photo in parsed:
         db.execute(
-            """INSERT INTO temp_order_items (order_id, item_id, item_name, category, unit, out_qty)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (oid, item_id, name, category, unit, out_qty),
+            """INSERT INTO temp_order_items (order_id, item_id, item_name, category, unit, out_qty, photo)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (oid, item_id, name, category, unit, out_qty, photo),
         )
     db.commit()
     row = db.execute("SELECT * FROM temp_orders WHERE id = ?", (oid,)).fetchone()
@@ -1224,11 +1236,11 @@ def api_update_temp_order(order_id):
         return jsonify({"ok": False, "error": str(e)}), 400
     if parsed is not None:
         db.execute("DELETE FROM temp_order_items WHERE order_id = ?", (order_id,))
-        for item_id, name, category, unit, out_qty in parsed:
+        for item_id, name, category, unit, out_qty, photo in parsed:
             db.execute(
-                """INSERT INTO temp_order_items (order_id, item_id, item_name, category, unit, out_qty)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (order_id, item_id, name, category, unit, out_qty),
+                """INSERT INTO temp_order_items (order_id, item_id, item_name, category, unit, out_qty, photo)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (order_id, item_id, name, category, unit, out_qty, photo),
             )
     db.execute(
         "UPDATE temp_orders SET bill_date=?, room_name=?, meal_unit=?, note=?, signature=?, photos=? WHERE id=?",
@@ -2050,12 +2062,21 @@ def stocktake_to_dict(row, db, with_items=True):
         d[k] = round(float(d.get(k) or 0), 2)
     d["kind_label"] = "餐具" if d.get("kind") == "tableware" else "酒水"
     if with_items:
-        rows = db.execute(
-            "SELECT * FROM stocktake_items WHERE stocktake_id = ? ORDER BY id", (row["id"],)
-        ).fetchall()
+        if d.get("kind") == "tableware":
+            sql = """SELECT s.*, COALESCE(NULLIF(s.photo, ''), t.photo, '') AS cur_photo
+                     FROM stocktake_items s LEFT JOIN tableware_items t ON t.id = s.item_id
+                     WHERE s.stocktake_id = ? ORDER BY s.id"""
+        else:
+            sql = """SELECT s.*, COALESCE(NULLIF(s.photo, ''), i.photo, '') AS cur_photo
+                     FROM stocktake_items s LEFT JOIN items i ON i.id = s.item_id
+                     WHERE s.stocktake_id = ? ORDER BY s.id"""
+        rows = db.execute(sql, (row["id"],)).fetchall()
         items = []
         for r in rows:
             it = dict(r)
+            cur_photo = it.pop("cur_photo", "") or ""
+            if not it.get("photo"):
+                it["photo"] = cur_photo
             for k in ("book_qty", "actual_qty", "diff", "price", "diff_value"):
                 it[k] = round(float(it.get(k) or 0), 2)
             it["counted"] = bool(it.get("counted"))
@@ -2154,9 +2175,10 @@ def api_create_stocktake():
         price = float(r["purchase_price"]) if kind == "liquor" else 0
         db.execute(
             """INSERT INTO stocktake_items
-               (stocktake_id, item_id, item_name, category, spec, unit, book_qty, actual_qty, diff, price, diff_value, counted)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0)""",
-            (sid, r["id"], r["name"], r["category"], r["spec"], r["unit"], r["quantity"], r["quantity"], price),
+               (stocktake_id, item_id, item_name, category, spec, unit, book_qty, actual_qty, diff, price, diff_value, counted, photo)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, ?)""",
+            (sid, r["id"], r["name"], r["category"], r["spec"], r["unit"], r["quantity"], r["quantity"],
+             price, r["photo"] or ""),
         )
     db.commit()
     row = db.execute("SELECT * FROM stocktakes WHERE id = ?", (sid,)).fetchone()

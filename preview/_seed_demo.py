@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """为本地截图验收准备一组演示数据（仅本地开发库使用）。"""
-import json, base64, struct, zlib, urllib.request, http.cookiejar
+import io, json, base64, struct, zlib, urllib.request, http.cookiejar
 from datetime import date, timedelta
 
 BASE = "http://127.0.0.1:5000"
@@ -9,7 +9,7 @@ TODAY = date.today().strftime("%Y-%m-%d")
 
 
 def make_png(rgb, size=64):
-    """生成纯色小 PNG（用于演示商品照片缩略图）。"""
+    """生成纯色小 PNG（兜底）。"""
     r, g, b = rgb
     raw = b"".join(b"\x00" + bytes([r, g, b]) * size for _ in range(size))
 
@@ -19,6 +19,62 @@ def make_png(rgb, size=64):
 
     png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)) \
         + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    return "data:image/png;base64," + base64.b64encode(png).decode()
+
+
+def make_photo(rgb, kind="bottle"):
+    """纯 Python 画一张演示用商品图（瓶子 / 餐具），仅本地演示。"""
+    W = H = 256
+    r, g, b = rgb
+    dark = tuple(max(0, int(v * 0.5)) for v in (r, g, b))
+    lite = tuple(min(255, int(v * 1.25)) for v in (r, g, b))
+    cream = (250, 246, 235)
+
+    def rr(x, y, x0, y0, x1, y1, rad):
+        if not (x0 <= x <= x1 and y0 <= y <= y1):
+            return False
+        cx = min(max(x, x0 + rad), x1 - rad)
+        cy = min(max(y, y0 + rad), y1 - rad)
+        return (x - cx) ** 2 + (y - cy) ** 2 <= rad * rad
+
+    raw = bytearray()
+    for y in range(H):
+        raw.append(0)
+        t = y / (H - 1)
+        bg = (int(249 - 12 * t), int(247 - 13 * t), int(241 - 15 * t))
+        for x in range(W):
+            c = bg
+            if kind == "plate":
+                d2 = (x - 128) ** 2 + (y - 128) ** 2
+                if 58 ** 2 <= d2 <= 104 ** 2:
+                    c = (255, 255, 255) if d2 < 98 ** 2 or (x + y) % 3 else (226, 228, 232)
+                elif 30 ** 2 <= d2 <= 58 ** 2:
+                    c = (r, g, b) if not (x < 110 and y < 110) else lite
+                elif d2 < 30 ** 2:
+                    c = (255, 255, 255)
+            else:
+                if 14 <= y <= 32 and 100 <= x <= 156:
+                    c = dark
+                elif 32 <= y <= 86 and 108 <= x <= 148:
+                    c = lite if 112 <= x <= 120 else (r, g, b)
+                elif rr(x, y, 76, 78, 180, 238, 20):
+                    c = (r, g, b)
+                    if 84 <= x <= 94:
+                        c = lite
+                    if 100 <= y <= 190 and 92 <= x <= 164:
+                        c = cream
+                        if 106 <= y <= 116 and 100 <= x <= 156:
+                            c = dark
+                        elif 132 <= y <= 137 and 106 <= x <= 150:
+                            c = (175, 165, 145)
+                        elif 150 <= y <= 155 and 112 <= x <= 144:
+                            c = (175, 165, 145)
+            raw.extend(bytes(c))
+    def chunk(tag, data):
+        c = struct.pack(">I", len(data)) + tag + data
+        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)) \
+        + chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + chunk(b"IEND", b"")
     return "data:image/png;base64," + base64.b64encode(png).decode()
 
 
@@ -62,7 +118,7 @@ for name, cat, spec, unit, qty, pp, sp, color, prod, shelf, warn in rows:
     r = call("POST", "/api/items", {
         "name": name, "category": cat, "spec": spec, "unit": unit, "quantity": qty,
         "purchase_price": pp, "sale_price": sp, "low_stock_threshold": 5,
-        "photo": make_png(color), "production_date": prod, "shelf_days": shelf, "warn_days": warn,
+        "photo": make_photo(color, "bottle"), "production_date": prod, "shelf_days": shelf, "warn_days": warn,
         "location": "A柜",
     })
     items[name] = r["item"]["id"]
@@ -158,7 +214,7 @@ for name, cat, spec, unit, qty, loc, thr, color in [
 ]:
     r = call("POST", "/api/tableware", {
         "name": name, "category": cat, "spec": spec, "unit": unit, "quantity": qty,
-        "location": loc, "low_stock_threshold": thr, "photo": make_png(color),
+        "location": loc, "low_stock_threshold": thr, "photo": make_photo(color, "plate"),
     })
     tw[name] = r["item"]["id"]
 call("POST", f"/api/tableware/{tw['演示-红酒杯']}/stock", {"type": "in", "quantity": 12, "note": "新购补货"})

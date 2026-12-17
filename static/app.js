@@ -69,6 +69,36 @@
     if (!document.querySelector('.modal.show')) document.body.classList.remove('modal-open');
   }
 
+  /* ---------- 商品照片：缩略图 / 大图 / 大图查看器（出入库、盘点核对） ---------- */
+  function prodThumbHtml(photo, name) {
+    if (photo) {
+      return '<button type="button" class="prod-thumb" data-zoom="' + esc(photo) + '" data-zoom-cap="' +
+        esc(name || '') + '" title="点击查看大图"><img src="' + esc(photo) + '" alt="商品照片" loading="lazy"></button>';
+    }
+    return '<div class="prod-thumb placeholder" title="暂无商品照片">' + icon('stock') + '</div>';
+  }
+  function bigPhotoHtml(photo, name, emptyText) {
+    if (photo) {
+      return '<button type="button" class="stock-photo" data-zoom="' + esc(photo) + '" data-zoom-cap="' +
+        esc(name || '') + '"><img src="' + esc(photo) + '" alt="商品照片"><span class="sp-hint">点击看大图</span></button>';
+    }
+    return '<div class="stock-photo placeholder">' + icon('camera') + '<span>' +
+      esc(emptyText || '暂无商品照片') + '</span></div>';
+  }
+  function openPhotoViewer(src, cap) {
+    $('photoViewerImg').src = src;
+    $('photoViewerCap').textContent = cap || '';
+    var v = $('photoViewer');
+    v.classList.add('show');
+    v.setAttribute('aria-hidden', 'false');
+  }
+  function closePhotoViewer() {
+    var v = $('photoViewer');
+    v.classList.remove('show');
+    v.setAttribute('aria-hidden', 'true');
+    $('photoViewerImg').removeAttribute('src');
+  }
+
   /* ---------- 用户栏 ---------- */
   function renderUser() {
     $('userName').textContent = window.CURRENT_USER.username;
@@ -329,8 +359,10 @@
     state.stockType = 'in';
     state.stockPhotos = [];
     $('stockTitle').textContent = '入库';
-    $('stockTarget').innerHTML = '<div class="st-name">' + esc(item.name) + '</div>' +
-      '<div class="st-cur">当前库存：' + fmtNum(item.quantity) + ' ' + esc(item.unit) + '　|　阈值：' + fmtNum(item.low_stock_threshold) + '</div>';
+    $('stockTarget').innerHTML = bigPhotoHtml(item.photo, item.name, '暂无商品照片，可在“编辑”里补拍，方便入库时核对实物') +
+      '<div class="st-name">' + esc(item.name) + '</div>' +
+      '<div class="st-cur">当前库存：' + fmtNum(item.quantity) + ' ' + esc(item.unit) + '　|　阈值：' + fmtNum(item.low_stock_threshold) + '</div>' +
+      '<div class="st-check-hint">请核对实物与上方照片是否为同一款酒水</div>';
     $('s_quantity').value = '';
     $('s_note').value = '';
     $('stockConfirm').textContent = '确认入库';
@@ -765,11 +797,13 @@
       $('orderDetailTitle').textContent = o.room_name + ' · 出库单';
       var rows = o.items.map(function (i) {
         var price = Number(i.sale_price || 0);
+        var nameCell = '<td class="name"><div class="td-prod">' + prodThumbHtml(i.photo, i.item_name) +
+          '<span>' + esc(i.item_name) + '</span></div></td>';
         if (isOpen) {
-          return '<tr><td class="name">' + esc(i.item_name) + '</td><td>' + fmtNum(i.out_qty) + '</td><td>' + fmtMoney(price) + '</td></tr>';
+          return '<tr>' + nameCell + '<td>' + fmtNum(i.out_qty) + '</td><td>' + fmtMoney(price) + '</td></tr>';
         }
         return '<tr>' +
-          '<td class="name">' + esc(i.item_name) + '</td>' +
+          nameCell +
           '<td>' + fmtNum(i.out_qty) + '</td>' +
           '<td>' + fmtNum(i.return_qty) + '</td>' +
           '<td class="used">' + fmtNum(i.used_qty) + '</td>' +
@@ -1144,7 +1178,13 @@
       box.innerHTML = '<div class="oe-empty">还没有明细，点"添加一项"选择酒水</div>';
     } else {
       box.innerHTML = orderState.editRows.map(function (r, idx) {
+        var selItem = orderState.allItems.find(function (x) { return x.id === r.item_id; });
+        if (!selItem) {
+          selItem = orderState.allItems.find(function (x) { return x.category === r.category; });
+          if (selItem) r.item_id = selItem.id;
+        }
         return '<div class="oe-row" data-idx="' + idx + '">' +
+          '<div class="oe-photo-cell">' + prodThumbHtml(selItem && selItem.photo, selItem && selItem.name) + '</div>' +
           '<div><label>分类</label><select class="oe-cat">' + categoryOptions(r.category) + '</select></div>' +
           '<div><label>酒水</label><select class="oe-item">' + itemOptions(r.category, r.item_id) + '</select></div>' +
           '<div><label>出库数</label><input class="oe-qty" type="number" step="1" min="1" inputmode="numeric" value="' + r.out_qty + '"></div>' +
@@ -1156,17 +1196,26 @@
         var catSel = row.querySelector('.oe-cat');
         var itemSel = row.querySelector('.oe-item');
         var qtyInput = row.querySelector('.oe-qty');
+        function refreshPhoto() {
+          var cell = row.querySelector('.oe-photo-cell');
+          var it = orderState.allItems.find(function (x) { return x.id === orderState.editRows[idx].item_id; });
+          if (cell) cell.innerHTML = prodThumbHtml(it && it.photo, it && it.name);
+        }
         catSel.addEventListener('change', function () {
           orderState.editRows[idx].category = catSel.value;
           orderState.editRows[idx].item_id = null;
           itemSel.innerHTML = itemOptions(catSel.value, null);
           orderState.editRows[idx].item_id = parseInt(itemSel.value, 10) || null;
+          var it = orderState.allItems.find(function (x) { return x.id === orderState.editRows[idx].item_id; });
+          if (it) orderState.editRows[idx].unit = it.unit;
+          refreshPhoto();
           updateOeTotal();
         });
         itemSel.addEventListener('change', function () {
           orderState.editRows[idx].item_id = parseInt(itemSel.value, 10) || null;
           var it = orderState.allItems.find(function (x) { return x.id === orderState.editRows[idx].item_id; });
           if (it) orderState.editRows[idx].unit = it.unit;
+          refreshPhoto();
         });
         qtyInput.addEventListener('input', function () {
           orderState.editRows[idx].out_qty = qtyInput.value;
@@ -1216,6 +1265,7 @@
       var price = Number(i.sale_price || 0);
       var used = i.out_qty - ret;
       return '<div class="settle-row" data-id="' + i.id + '" data-out="' + i.out_qty + '" data-price="' + price + '">' +
+        '<div class="sr-photo">' + prodThumbHtml(i.photo, i.item_name) + '</div>' +
         '<div><div class="sr-name">' + esc(i.item_name) + '</div>' +
         '<div class="sr-sub">出库 ' + fmtNum(i.out_qty) + ' ' + esc(i.unit) + ' · 售价 ¥' + fmtMoney(price) + '</div></div>' +
         '<div><label>退回数</label><input class="sr-return" type="number" step="1" min="0" inputmode="numeric" max="' + i.out_qty + '" value="' + ret + '"></div>' +
@@ -1357,7 +1407,8 @@
     var rows = order.items.map(function (i) {
       var price = Number(i.sale_price || 0);
       return '<tr>' +
-        '<td class="name">' + esc(i.item_name) + '</td>' +
+        '<td class="name"><div class="td-prod">' + prodThumbHtml(i.photo, i.item_name) +
+          '<span>' + esc(i.item_name) + '</span></div></td>' +
         '<td>' + fmtNum(i.out_qty) + '</td>' +
         '<td>' + fmtNum(i.return_qty) + '</td>' +
         '<td class="used">' + fmtNum(i.used_qty) + '</td>' +
@@ -1381,7 +1432,7 @@
       '</div>' +
       '<div class="dh-sign"><span>使用人签字：</span>' + signHtml(order) + '</div>' +
       '</div>' +
-      '<div class="review-tip">请现场核对实物退回数量与下方三项数据是否一致：</div>' +
+      '<div class="review-tip">请现场核对实物与商品照片，并核对退回数量与下方数据是否一致：</div>' +
       '<table class="detail-table"><thead><tr><th style="text-align:left">品名</th><th>出库数</th><th>退回数</th><th>实用量</th><th>售价</th><th>金额</th></tr></thead><tbody>' + rows + '</tbody></table>' +
       '<div class="fee-card">' +
         '<div class="fee-line"><span>酒水费用</span><b>¥' + fmtMoney(order.wine_fee) + '</b></div>' +
@@ -1746,9 +1797,10 @@
       var diffCls = it.diff > 0 ? ' profit' : (it.diff < 0 ? ' loss' : '');
       var diffTxt = it.diff > 0 ? '+' + fmtNum(it.diff) : (it.diff < 0 ? fmtNum(it.diff) : (it.counted ? '0' : '—'));
       html += '<div class="st-row" data-sid="' + it.id + '" data-book="' + it.book_qty + '">' +
-        '<div class="st-item"><div class="st-name">' + esc(it.item_name) + '</div>' +
+        '<div class="st-item">' + prodThumbHtml(it.photo, it.item_name) +
+          '<div class="st-main"><div class="st-name">' + esc(it.item_name) + '</div>' +
           '<div class="st-sub">账面 ' + fmtNum(it.book_qty) + ' ' + esc(it.unit) +
-          (it.spec ? ' · ' + esc(it.spec) : '') + (money && it.price ? ' · 进 ¥' + fmtNum(it.price) : '') + '</div></div>' +
+          (it.spec ? ' · ' + esc(it.spec) : '') + (money && it.price ? ' · 进 ¥' + fmtNum(it.price) : '') + '</div></div></div>' +
         (done
           ? '<div class="st-actual-ro">' + fmtNum(it.actual_qty) + (it.counted ? '' : '<span class="st-un">未盘</span>') + '</div>'
           : '<input class="st-actual field-input" type="number" step="1" min="0" inputmode="numeric" value="' +
@@ -1998,8 +2050,10 @@
     tablewareState.stockItem = item;
     tablewareState.stockType = type;
     $('twStockTitle').textContent = type === 'in' ? '餐具入库' : '餐具领用';
-    $('twStockTarget').innerHTML = '<div class="st-name">' + esc(item.name) + '</div>' +
-      '<div class="st-cur">当前库存：' + fmtNum(item.quantity) + ' ' + esc(item.unit) + '</div>';
+    $('twStockTarget').innerHTML = bigPhotoHtml(item.photo, item.name, '暂无餐具照片，可在“编辑”里补拍') +
+      '<div class="st-name">' + esc(item.name) + '</div>' +
+      '<div class="st-cur">当前库存：' + fmtNum(item.quantity) + ' ' + esc(item.unit) + '</div>' +
+      '<div class="st-check-hint">请核对实物与上方照片是否为同一款餐具</div>';
     $('tw_s_quantity').value = '';
     $('tw_s_note').value = '';
     $('twStockConfirm').textContent = type === 'in' ? '确认入库' : '确认领用';
@@ -2031,6 +2085,21 @@
     document.addEventListener('click', function (e) {
       var t = e.target && e.target.closest ? e.target.closest('[data-close]') : null;
       if (t) closeModal(t.getAttribute('data-close'));
+    });
+
+    // 商品照片点击放大（入库、出库单、结算、审核、盘点通用）
+    document.addEventListener('click', function (e) {
+      var z = e.target && e.target.closest ? e.target.closest('[data-zoom]') : null;
+      if (!z) return;
+      e.preventDefault();
+      openPhotoViewer(z.getAttribute('data-zoom'), z.getAttribute('data-zoom-cap'));
+    });
+    $('photoViewerClose').addEventListener('click', closePhotoViewer);
+    $('photoViewer').addEventListener('click', function (e) {
+      if (e.target === $('photoViewer')) closePhotoViewer();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && $('photoViewer').classList.contains('show')) closePhotoViewer();
     });
 
     Array.prototype.forEach.call(document.querySelectorAll('.quick-qty button'), function (b) {
