@@ -120,7 +120,7 @@ app.secret_key = os.environ.get("APP_SECRET_KEY") or load_or_create_secret()
 
 # 常见分类，供前端下拉框使用（也可自由输入）
 # v5：白酒/洋酒/啤酒合并为「酒水」，饮料改名「水饮」，新增工程/办公
-DEFAULT_CATEGORIES = ["酒水", "红酒", "水饮", "烟", "工程", "办公", "其他"]
+DEFAULT_CATEGORIES = ["酒水", "红酒", "水饮", "烟", "工程", "办公", "客存酒水", "其他"]
 # v1.0.1：餐具分类固定三项；餐具盘点按厅房（分厅房录入实盘数）
 TABLEWARE_CATEGORIES = ["餐厅", "客房", "其他"]
 STOCKTAKE_ROOMS = ["北戴河", "山海关", "天马", "青龙", "夷齐", "15楼", "其他"]
@@ -246,6 +246,29 @@ def init_db():
             photo TEXT NOT NULL DEFAULT '',         -- 商品照片快照（v7，用于出入库核对）
             FOREIGN KEY(order_id) REFERENCES temp_orders(id) ON DELETE CASCADE,
             FOREIGN KEY(item_id) REFERENCES items(id) ON DELETE SET NULL
+        );
+
+        -- v1.0.3：待扣库单据追加酒水——每次追加独立留痕（经手人签字 + 追加明细快照）
+        CREATE TABLE IF NOT EXISTS order_appends (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            operator TEXT NOT NULL,                 -- 经手人（追加操作人）
+            role TEXT NOT NULL DEFAULT '',
+            signature TEXT NOT NULL DEFAULT '',     -- 追加经手人签字图片地址（独立于使用人签字）
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(order_id) REFERENCES temp_orders(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS order_append_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            append_id INTEGER NOT NULL,
+            item_id INTEGER,
+            item_name TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT '',
+            unit TEXT NOT NULL DEFAULT '瓶',
+            out_qty REAL NOT NULL,
+            photo TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY(append_id) REFERENCES order_appends(id) ON DELETE CASCADE
         );
 
         -- v5：库存盘点（kind=liquor 酒水 / tableware 餐具）
@@ -1203,6 +1226,17 @@ def order_to_dict(order, db, with_items=True):
         d["logs"] = [dict(r) for r in db.execute(
             "SELECT * FROM settlement_logs WHERE order_id = ? ORDER BY id", (order["id"],)
         ).fetchall()]
+        appends = []
+        for a in db.execute(
+            "SELECT * FROM order_appends WHERE order_id = ? ORDER BY id", (order["id"],)
+        ).fetchall():
+            ad = dict(a)
+            ad["signature"] = ad.get("signature") or ""
+            ad["items"] = [dict(r) for r in db.execute(
+                "SELECT * FROM order_append_items WHERE append_id = ? ORDER BY id", (a["id"],)
+            ).fetchall()]
+            appends.append(ad)
+        d["appends"] = appends
     return d
 
 
@@ -1258,10 +1292,12 @@ def api_temp_order_meta():
         """SELECT meal_unit, MAX(id) AS mid FROM temp_orders
            WHERE meal_unit != '' GROUP BY meal_unit ORDER BY mid DESC LIMIT 20"""
     ).fetchall()]
+    # 已废弃的历史厅房不再作为候选项（历史单据本身保留，不影响查询与详情）
+    retired_rooms = ("牡丹厅",)
     rooms = [r["room_name"] for r in db.execute(
         """SELECT room_name, MAX(id) AS mid FROM temp_orders
-           WHERE room_name != '' GROUP BY room_name ORDER BY mid DESC LIMIT 30"""
-    ).fetchall()]
+           WHERE room_name != '' GROUP BY room_name ORDER BY mid DESC LIMIT 60"""
+    ).fetchall() if r["room_name"] not in retired_rooms][:30]
     # 上一单明细：取最近一张仍有有效库存条目的单据，供新建出库单自动复制
     last_items = []
     for ord_row in db.execute("SELECT id FROM temp_orders ORDER BY id DESC LIMIT 20").fetchall():
@@ -1636,6 +1672,93 @@ def api_review_settlement(order_id):
          note or "管理员审核通过，已转库管员扣库", ts),
     )
     db.commit()
+    row = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
+    return jsonify({"ok": True, "order": order_to_dict(row, db)})
+
+
+@app.post("/api/temp-orders/<int:order_id>/append")
+@staff_required
+def api_append_temp_order(order_id):
+    """待扣库单据追加酒水：数量累加到原明细，经手人独立签字留痕，状态保持 approved。"""
+    db = get_db()
+    order = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
+    if not order:
+        return jsonify({"ok": False, "error": "单据不存在"}), 404
+    if order["status"] != "approved":
+        return jsonify({"ok": False, "error": "仅待扣库单据可追加酒水（当前状态不可追加）"}), 400
+    data = request.get_json(silent=True) or {}
+    if not data.get("signature"):
+        return jsonify({"ok": False, "error": "请由追加经手人手写签字"}), 400
+    note = str(data.get("note") or "").strip()[:300]
+    try:
+        parsed = parse_out_items(data.get("items"), db)  # [(item_id, name, category, unit, qty, photo)]
+        signature = save_image(data.get("signature"), "sig")
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+
+    # 同一酒水多条追加先合并，避免重复建行
+    merged = {}
+    for item_id, name, category, unit, out_qty, photo in parsed:
+        if item_id in merged:
+            merged[item_id]["qty"] += out_qty
+        else:
+            merged[item_id] = {"name": name, "category": category, "unit": unit,
+                               "qty": out_qty, "photo": photo}
+
+    try:
+        ts = now()
+        cur = db.execute(
+            """INSERT INTO order_appends (order_id, operator, role, signature, note, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (order_id, session.get("username"), session.get("role"), signature, note, ts),
+        )
+        append_id = cur.lastrowid
+        price_add = 0.0
+        for item_id, m in merged.items():
+            db.execute(
+                """INSERT INTO order_append_items (append_id, item_id, item_name, category, unit, out_qty, photo)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (append_id, item_id, m["name"], m["category"], m["unit"], m["qty"], m["photo"]),
+            )
+            # 累加到原明细：同酒水合并到已有行；否则新增一行（追加视同全部使用，退回数 0）
+            row = db.execute(
+                "SELECT * FROM temp_order_items WHERE order_id=? AND item_id=? ORDER BY id LIMIT 1",
+                (order_id, item_id),
+            ).fetchone()
+            price_row = db.execute("SELECT sale_price FROM items WHERE id=?", (item_id,)).fetchone()
+            price = float(price_row["sale_price"] or 0) if price_row else 0.0
+            price_add += m["qty"] * price
+            if row:
+                db.execute(
+                    """UPDATE temp_order_items
+                       SET out_qty=ROUND(out_qty+?, 2), used_qty=ROUND(used_qty+?, 2), sale_price=?
+                       WHERE id=?""",
+                    (m["qty"], m["qty"], price, row["id"]),
+                )
+            else:
+                db.execute(
+                    """INSERT INTO temp_order_items
+                       (order_id, item_id, item_name, category, unit, out_qty, return_qty, used_qty, sale_price, photo)
+                       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)""",
+                    (order_id, item_id, m["name"], m["category"], m["unit"],
+                     m["qty"], m["qty"], price, m["photo"]),
+                )
+        # 追加酒水费用计入总额（餐费/其他费用不变）
+        wine_fee = round(float(order["wine_fee"] or 0) + price_add, 2)
+        total_fee = round(float(order["total_fee"] or 0) + price_add, 2)
+        db.execute("UPDATE temp_orders SET wine_fee=?, total_fee=? WHERE id=?",
+                   (wine_fee, total_fee, order_id))
+        qty_total = round(sum(m["qty"] for m in merged.values()), 2)
+        db.execute(
+            """INSERT INTO settlement_logs (order_id, action, operator, role, note, created_at)
+               VALUES (?, 'append', ?, ?, ?, ?)""",
+            (order_id, session.get("username"), session.get("role"),
+             note or f"追加经手人签字确认，追加酒水合计 {qty_total:g}，费用 ¥{price_add:g}", ts),
+        )
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        return jsonify({"ok": False, "error": "追加失败：" + str(e)}), 400
     row = db.execute("SELECT * FROM temp_orders WHERE id = ?", (order_id,)).fetchone()
     return jsonify({"ok": True, "order": order_to_dict(row, db)})
 

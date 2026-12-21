@@ -23,7 +23,8 @@
     stockItemId: null,
     stockPhotos: [],
     itemPhoto: '',
-    expireOnly: false
+    expireOnly: false,
+    lowOnly: false
   };
 
   /* ---------- 工具 ---------- */
@@ -127,16 +128,19 @@
 
   /* ---------- 分类栏 ---------- */
   function renderCategoryBar() {
-    var cats = ['全部'].concat(CATEGORIES);
+    // 分类栏取消“全部”：只列具体分类，默认选中第一个
+    var cats = CATEGORIES.slice();
     // 补充数据中出现的自定义分类
     state.items.forEach(function (it) {
       if (it.category && cats.indexOf(it.category) < 0) cats.push(it.category);
     });
     var unique = cats.filter(function (c, i) { return cats.indexOf(c) === i; });
+    if (!state.category || unique.indexOf(state.category) < 0) {
+      state.category = unique.length ? unique[0] : '';
+    }
     $('categoryBar').innerHTML = unique.map(function (c) {
-      var val = (c === '全部') ? '' : c;
-      var active = state.category === val ? ' active' : '';
-      return '<button class="cat-chip' + active + '" data-cat="' + esc(val) + '">' + esc(c) + '</button>';
+      var active = state.category === c ? ' active' : '';
+      return '<button class="cat-chip' + active + '" data-cat="' + esc(c) + '">' + esc(c) + '</button>';
     }).join('');
   }
 
@@ -148,9 +152,22 @@
     $('statSku').textContent = s.total_sku;
     $('statQty').textContent = fmtNum(s.total_qty);
     $('statLow').textContent = s.low_count;
-    $('statLowCard').classList.toggle('alert', s.low_count > 0);
+    if (!(s.low_count > 0)) state.lowOnly = false;
     if (!(s.expire_count > 0)) state.expireOnly = false;
+    updateLowUI();
     updateExpireUI();
+  }
+  function updateLowUI() {
+    var s = lastStats || {};
+    var card = $('statLowCard');
+    card.classList.toggle('alert', (s.low_count || 0) > 0);
+    card.classList.toggle('active', (s.low_count || 0) > 0 && !!state.lowOnly);
+  }
+  function toggleLowOnly() {
+    if (!lastStats || !(lastStats.low_count > 0)) return;
+    state.lowOnly = !state.lowOnly;
+    updateLowUI();
+    renderList();
   }
   function updateExpireUI() {
     var s = lastStats || {};
@@ -207,12 +224,13 @@
     // 搜索 + 分类全部在前端即时过滤，零请求、零等待
     var items = state.items.filter(function (it) {
       if (state.expireOnly && !it.near_expire) return false;
+      if (state.lowOnly && !it.low) return false;
       if (cat && it.category !== cat) return false;
       if (!kw) return true;
       var hay = ((it.name || '') + ' ' + (it.spec || '') + ' ' + (it.location || '') + ' ' + (it.category || '')).toLowerCase();
       return hay.indexOf(kw) >= 0;
     });
-    var hasFilter = kw || cat || state.expireOnly;
+    var hasFilter = kw || cat || state.expireOnly || state.lowOnly;
     if (!items.length) {
       $('emptyState').style.display = 'block';
       $('emptySub').textContent = hasFilter ? '该条件下没有酒水，换个分类或关键词试试' : (CAN_MANAGE ? '点上方“添加酒水”添加第一款酒水' : '请联系管理员添加');
@@ -596,8 +614,9 @@
 
   /* ================= 临时出库单 / 费用结算 / 审核 ================= */
   var ROOMS = ['北戴河', '山海关', '天马', '青龙', '夷齐', '15楼', '其他'];
+  var RETIRED_ROOMS = ['牡丹厅'];  // 已废弃厅房：仅从候选项移除，历史单据保留
   var MAX_PHOTOS = 4;
-  var ACTION_TEXT = { submit: '提交结算', resubmit: '重新提交', reject: '审核驳回', approve: '管理员审核通过', deduct: '库管员扣库' };
+  var ACTION_TEXT = { submit: '提交结算', resubmit: '重新提交', reject: '审核驳回', approve: '管理员审核通过', append: '经手人追加酒水', deduct: '库管员扣库' };
 
   var orderState = {
     status: 'open',
@@ -619,6 +638,8 @@
     billingType: '',     // 结算类型：挂账/免单/内部/现金/扫码
     reviewOrder: null,
     deductOrder: null,
+    appendOrder: null,   // 当前追加的单据
+    appendRows: [],      // 追加明细行
     metaUnits: [],
     metaRooms: [],
     metaLastItems: [],
@@ -626,6 +647,7 @@
   };
 
   var sign = { ctx: null, drawing: false, hasInk: false, bound: false };
+  var appendSign = { ctx: null, drawing: false, hasInk: false, bound: false };
 
   function todayStr() {
     var d = new Date();
@@ -650,7 +672,9 @@
     if (!sel) return;
     var cur = sel.value;
     var rooms = ROOMS.filter(function (r) { return r !== '其他'; });
-    orderState.metaRooms.forEach(function (r) { if (rooms.indexOf(r) < 0) rooms.push(r); });
+    orderState.metaRooms.forEach(function (r) {
+    if (RETIRED_ROOMS.indexOf(r) < 0 && rooms.indexOf(r) < 0) rooms.push(r);
+  });
     sel.innerHTML = '<option value="">全部厅房</option>' + rooms.map(function (r) {
       return '<option value="' + esc(r) + '">' + esc(r) + '</option>';
     }).join('');
@@ -871,6 +895,22 @@
         html += '<div class="detail-foot">本餐实际使用量合计 <b>' + fmtNum(o.total_used) + '</b></div>';
       }
       html += feeSummaryHtml(o);
+      // 追加酒水记录（经手人独立签字留痕）
+      if ((o.appends || []).length) {
+        html += '<div class="detail-photos-title">追加酒水记录（' + o.appends.length + ' 次）</div>';
+        html += o.appends.map(function (a, ai) {
+          var rows = (a.items || []).map(function (it) {
+            return '<tr><td class="name">' + esc(it.item_name) + '</td><td>' + fmtNum(it.out_qty) + '</td></tr>';
+          }).join('');
+          return '<div class="append-record">' +
+            '<div class="ap-head">第 ' + (ai + 1) + ' 次 · 经手人 ' + esc(a.operator) +
+              '（' + esc(a.role || '—') + '）<span>' + esc(a.created_at) + '</span></div>' +
+            (a.note ? '<div class="ap-note">备注：' + esc(a.note) + '</div>' : '') +
+            '<table class="detail-table"><thead><tr><th style="text-align:left">追加酒水</th><th>数量</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+            (a.signature ? '<div class="ap-sign"><span>经手人签字：</span><img class="sign-img small" src="' + esc(a.signature) + '" alt="追加经手人签字"></div>' : '') +
+            '</div>';
+        }).join('');
+      }
       if ((o.photos || []).length) {
         html += '<div class="detail-photos-title">酒水照片</div>' + photoGridHtml(o.photos);
       }
@@ -890,6 +930,7 @@
       } else if (st === 'pending') {
         if (CAN_REVIEW) btns.push('<button class="btn btn-primary" id="odReview">审核结算</button>');
       } else if (st === 'approved') {
+        if (CAN_DEDUCT) btns.push('<button class="btn btn-ghost" id="odAppend">追加酒水</button>');
         if (CAN_DEDUCT) btns.push('<button class="btn btn-primary" id="odDeduct">扣库处理</button>');
       }
       var hasPrimary = btns.some(function (b) { return b.indexOf('btn-primary') >= 0; });
@@ -901,6 +942,9 @@
       }
       if ($('odReview')) {
         $('odReview').addEventListener('click', function () { closeModal('orderDetailModal'); openReview(o); });
+      }
+      if ($('odAppend')) {
+        $('odAppend').addEventListener('click', function () { closeModal('orderDetailModal'); openAppend(o); });
       }
       if ($('odDeduct')) {
         $('odDeduct').addEventListener('click', function () { closeModal('orderDetailModal'); openDeduct(o); });
@@ -1230,13 +1274,9 @@
           if (selItem) r.item_id = selItem.id;
         }
         return '<div class="oe-row" data-idx="' + idx + '">' +
-          '<div class="oe-photo-cell">' + prodThumbHtml(selItem && selItem.photo, selItem && selItem.name) + '</div>' +
           '<div><label>分类</label><select class="oe-cat">' + categoryOptions(r.category) + '</select></div>' +
           '<div><label>酒水</label><select class="oe-item">' + itemOptions(r.category, r.item_id) + '</select></div>' +
-          '<div><label>出库数</label><input class="oe-qty" type="number" step="1" min="1" inputmode="numeric" value="' + r.out_qty + '">' +
-            '<div class="oe-qty-quick">' + [1, 2, 4, 6].map(function (n) {
-              return '<button type="button" data-setqty="' + n + '">' + n + '</button>';
-            }).join('') + '</div></div>' +
+          '<div><label>出库数</label><input class="oe-qty" type="number" step="1" min="1" inputmode="numeric" value="' + r.out_qty + '"></div>' +
           '<button class="oe-del" title="移除">✕</button>' +
         '</div>';
       }).join('');
@@ -1245,11 +1285,6 @@
         var catSel = row.querySelector('.oe-cat');
         var itemSel = row.querySelector('.oe-item');
         var qtyInput = row.querySelector('.oe-qty');
-        function refreshPhoto() {
-          var cell = row.querySelector('.oe-photo-cell');
-          var it = orderState.allItems.find(function (x) { return x.id === orderState.editRows[idx].item_id; });
-          if (cell) cell.innerHTML = prodThumbHtml(it && it.photo, it && it.name);
-        }
         catSel.addEventListener('change', function () {
           orderState.editRows[idx].category = catSel.value;
           orderState.editRows[idx].item_id = null;
@@ -1257,26 +1292,16 @@
           orderState.editRows[idx].item_id = parseInt(itemSel.value, 10) || null;
           var it = orderState.allItems.find(function (x) { return x.id === orderState.editRows[idx].item_id; });
           if (it) orderState.editRows[idx].unit = it.unit;
-          refreshPhoto();
           updateOeTotal();
         });
         itemSel.addEventListener('change', function () {
           orderState.editRows[idx].item_id = parseInt(itemSel.value, 10) || null;
           var it = orderState.allItems.find(function (x) { return x.id === orderState.editRows[idx].item_id; });
           if (it) orderState.editRows[idx].unit = it.unit;
-          refreshPhoto();
         });
         qtyInput.addEventListener('input', function () {
           orderState.editRows[idx].out_qty = qtyInput.value;
           updateOeTotal();
-        });
-        Array.prototype.forEach.call(row.querySelectorAll('[data-setqty]'), function (b) {
-          b.addEventListener('click', function () {
-            var n = parseInt(b.getAttribute('data-setqty'), 10);
-            qtyInput.value = n;
-            orderState.editRows[idx].out_qty = n;
-            updateOeTotal();
-          });
         });
         row.querySelector('.oe-del').addEventListener('click', function () {
           orderState.editRows.splice(idx, 1);
@@ -1561,6 +1586,153 @@
         closeModal('reviewModal');
         toast(action === 'approve' ? '审核通过，已转库管员扣库' : '已驳回，退回结算员修改');
         loadOrders();
+      }).catch(function (e) { toast(e.message); });
+  }
+
+  // ---------- 待扣库单据：追加酒水（经手人独立签字） ----------
+  function openAppend(order) {
+    ensureAllItems().then(function () {
+      orderState.appendOrder = order;
+      orderState.appendRows = [];
+      $('ap_note').value = '';
+      $('appendInfo').innerHTML = '<div class="si-room">' + esc(order.room_name) + ' · ' + esc(order.bill_date) + '</div>' +
+        '<div class="si-sign">结算单号：' + esc(order.settle_no || '—') + ' · 原出库合计 ' + fmtNum(order.total_out) +
+        ' · 当前状态 ' + (STATUS_TEXT[order.status] || order.status) + '</div>';
+      $('ap_addRow').click();
+      openModal('appendModal');
+      requestAnimationFrame(function () { setupAppendSignPad(); });
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  function renderAppendRows() {
+    var box = $('apItems');
+    if (!orderState.appendRows.length) {
+      box.innerHTML = '<div class="oe-empty">还没有追加明细，点"添加一项"选择酒水</div>';
+    } else {
+      box.innerHTML = orderState.appendRows.map(function (r, idx) {
+        return '<div class="oe-row" data-idx="' + idx + '">' +
+          '<div><label>分类</label><select class="ap-cat">' + categoryOptions(r.category) + '</select></div>' +
+          '<div><label>酒水</label><select class="ap-item">' + itemOptions(r.category, r.item_id) + '</select></div>' +
+          '<div><label>追加数量</label><input class="ap-qty" type="number" step="1" min="1" inputmode="numeric" value="' + r.out_qty + '"></div>' +
+          '<button class="ap-del oe-del" title="移除">✕</button>' +
+        '</div>';
+      }).join('');
+      Array.prototype.forEach.call(box.querySelectorAll('.oe-row'), function (row) {
+        var idx = parseInt(row.getAttribute('data-idx'), 10);
+        var catSel = row.querySelector('.ap-cat');
+        var itemSel = row.querySelector('.ap-item');
+        var qtyInput = row.querySelector('.ap-qty');
+        catSel.addEventListener('change', function () {
+          orderState.appendRows[idx].category = catSel.value;
+          itemSel.innerHTML = itemOptions(catSel.value, null);
+          orderState.appendRows[idx].item_id = parseInt(itemSel.value, 10) || null;
+          var it = orderState.allItems.find(function (x) { return x.id === orderState.appendRows[idx].item_id; });
+          if (it) orderState.appendRows[idx].unit = it.unit;
+          updateApTotal();
+        });
+        itemSel.addEventListener('change', function () {
+          orderState.appendRows[idx].item_id = parseInt(itemSel.value, 10) || null;
+          var it = orderState.allItems.find(function (x) { return x.id === orderState.appendRows[idx].item_id; });
+          if (it) orderState.appendRows[idx].unit = it.unit;
+        });
+        qtyInput.addEventListener('input', function () {
+          orderState.appendRows[idx].out_qty = qtyInput.value;
+          updateApTotal();
+        });
+        row.querySelector('.ap-del').addEventListener('click', function () {
+          orderState.appendRows.splice(idx, 1);
+          renderAppendRows();
+        });
+      });
+    }
+    updateApTotal();
+  }
+
+  function updateApTotal() {
+    var total = 0;
+    orderState.appendRows.forEach(function (r) { total += parseFloat(r.out_qty) || 0; });
+    $('apTotal').textContent = '共 ' + orderState.appendRows.length + ' 项 · 追加合计 ' + fmtNum(total);
+  }
+
+  function setupAppendSignPad() {
+    var cv = $('ap_signCanvas');
+    if (!cv) return;
+    var rect = cv.getBoundingClientRect();
+    var width = rect.width || 300;
+    var dpr = window.devicePixelRatio || 1;
+    cv.width = Math.round(width * dpr);
+    cv.height = Math.round(130 * dpr);
+    var ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#1f2937';
+    appendSign.ctx = ctx;
+    appendSign.drawing = false;
+    appendSign.hasInk = false;
+    $('ap_signHint').style.display = 'block';
+    if (appendSign.bound) return;
+    appendSign.bound = true;
+    function start(x, y) {
+      if (cv.style.display === 'none' || !appendSign.ctx) return;
+      var r = cv.getBoundingClientRect();
+      appendSign.ctx.beginPath();
+      appendSign.ctx.moveTo(x - r.left, y - r.top);
+      appendSign.ctx.lineTo(x - r.left + 0.1, y - r.top + 0.1);
+      appendSign.ctx.stroke();
+      appendSign.drawing = true;
+      if (!appendSign.hasInk) { appendSign.hasInk = true; $('ap_signHint').style.display = 'none'; }
+    }
+    function move(x, y) {
+      if (!appendSign.drawing || !appendSign.ctx) return;
+      var r = cv.getBoundingClientRect();
+      appendSign.ctx.lineTo(x - r.left, y - r.top);
+      appendSign.ctx.stroke();
+    }
+    function stop() { appendSign.drawing = false; }
+    if (window.PointerEvent) {
+      cv.addEventListener('pointerdown', function (e) {
+        e.preventDefault();
+        try { cv.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+        start(e.clientX, e.clientY);
+      });
+      cv.addEventListener('pointermove', function (e) { if (appendSign.drawing) { e.preventDefault(); move(e.clientX, e.clientY); } });
+      cv.addEventListener('pointerup', stop);
+      cv.addEventListener('pointercancel', stop);
+    } else {
+      cv.addEventListener('touchstart', function (e) { e.preventDefault(); start(e.touches[0].clientX, e.touches[0].clientY); }, { passive: false });
+      cv.addEventListener('touchmove', function (e) { e.preventDefault(); move(e.touches[0].clientX, e.touches[0].clientY); }, { passive: false });
+      cv.addEventListener('touchend', stop);
+      cv.addEventListener('mousedown', function (e) { start(e.clientX, e.clientY); });
+      cv.addEventListener('mousemove', function (e) { if (appendSign.drawing) move(e.clientX, e.clientY); });
+      cv.addEventListener('mouseup', stop);
+    }
+  }
+
+  function submitAppend() {
+    var o = orderState.appendOrder;
+    if (!o) return;
+    if (!appendSign.hasInk) { toast('请由追加经手人手写签名'); return; }
+    var items = [];
+    for (var i = 0; i < orderState.appendRows.length; i++) {
+      var r = orderState.appendRows[i];
+      var qty = Number(r.out_qty);
+      if (!r.item_id) { toast('第 ' + (i + 1) + ' 项未选择酒水'); return; }
+      if (!isFinite(qty) || Math.floor(qty) !== qty || qty <= 0) { toast('第 ' + (i + 1) + ' 项追加数量须为正整数'); return; }
+      items.push({ item_id: r.item_id, out_qty: qty });
+    }
+    if (!items.length) { toast('请至少添加一项追加酒水'); return; }
+    var payload = {
+      items: items,
+      signature: $('ap_signCanvas').toDataURL('image/png'),
+      note: $('ap_note').value.trim()
+    };
+    api('/api/temp-orders/' + o.id + '/append', { method: 'POST', body: payload })
+      .then(function () {
+        closeModal('appendModal');
+        toast('追加成功，已累加到出库明细');
+        loadOrders(); loadItems();
       }).catch(function (e) { toast(e.message); });
   }
 
@@ -2733,6 +2905,26 @@
     });
     $('oe_saveBtn').addEventListener('click', saveOrderEdit);
     $('oe_signClear').addEventListener('click', resetSign);
+    // 追加酒水（待扣库单据）
+    $('ap_addRow').addEventListener('click', function () {
+      var cat = CATEGORIES.find(function (c) {
+        return orderState.allItems.some(function (it) { return it.category === c; });
+      }) || CATEGORIES[0] || '酒水';
+      var firstItem = orderState.allItems.find(function (it) { return it.category === cat; });
+      orderState.appendRows.push({
+        item_id: firstItem ? firstItem.id : null,
+        category: cat,
+        out_qty: 1,
+        unit: firstItem ? firstItem.unit : '瓶'
+      });
+      renderAppendRows();
+    });
+    $('ap_saveBtn').addEventListener('click', submitAppend);
+    $('ap_signClear').addEventListener('click', function () {
+      appendSign.hasInk = false;
+      appendSign.drawing = false;
+      setupAppendSignPad();
+    });
     $('oe_mealUnit').addEventListener('input', function () { renderUnitChips(); });
     bindSignPad();
     $('settleConfirm').addEventListener('click', confirmSettle);
@@ -2901,6 +3093,7 @@
     });
     $('expireBanner').addEventListener('click', toggleExpireOnly);
     $('statExpireCard').addEventListener('click', toggleExpireOnly);
+    $('statLowCard').addEventListener('click', toggleLowOnly);
     $('stNewBtn').addEventListener('click', openStCreate);
     $('stScopeChips').addEventListener('click', function (e) {
       var chip = e.target && e.target.closest ? e.target.closest('.sel-chip') : null;

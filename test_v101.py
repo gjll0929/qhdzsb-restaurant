@@ -98,7 +98,7 @@ check("页面餐具分类下拉 + 位置 datalist", '<select id="tw_category"' i
 check("脚本：待扣库状态与扣库函数", "approved: '待扣库'" in js and "function submitDeduct" in js and "/deduct" in js)
 check("脚本：时间戳紧跟厅房名（order-ts）", 'class="order-ts"' in js and ".order-ts" in css)
 check("脚本：新建出库单自动复制上一单明细", "metaLastItems" in js and "last_items" in js)
-check("脚本：出库数快捷按钮 1/2/4/6", "[1, 2, 4, 6]" in js and 'class="oe-qty-quick"' in js)
+check("脚本：出库数快捷按钮已移除（v1.0.3 需求）", "[1, 2, 4, 6]" not in js and 'class="oe-qty-quick"' not in js)
 check("脚本：退回数快捷按钮 -1/清空/+1/+5/+10", 'data-adj="-1"' in js and 'data-adj="clear"' in js and 'data-adj="5"' in js and 'data-adj="10"' in js and "清空" in js)
 check("脚本：日加补贴人员勾选与每日汇总弹窗", "otRefreshPersonChips" in js and "openOtDay" in js and "loadOtPersons" in js)
 check("脚本：统计信息独立子页签（不在页首）", 'data-ottab="stats"' in page and "renderOtSubTab" in js and "otStatsTab" in js)

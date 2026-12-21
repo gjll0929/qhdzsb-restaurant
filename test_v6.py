@@ -119,7 +119,7 @@ check("页面库存页签位于第 4 个", all(x > 0 for x in nav_order) and nav
 check("页面餐具分类为下拉三项（餐厅/客房/其他）",
       '<select id="tw_category"' in page and all(('value="%s"' % c) in page for c in ("餐厅", "客房", "其他")))
 check("页面存放位置带记忆下拉 datalist", 'list="twLocList"' in page and 'id="twLocList"' in page)
-check("页面含出库数快捷按钮 1/2/4/6（脚本）", "data-setqty" in js and "[1, 2, 4, 6]" in js)
+check("出库数快捷按钮已移除（v1.0.3 需求）", "data-setqty" not in js and "oe-qty-quick" not in js)
 check("页面含退回数快捷按钮 -1/清空/+1/+5/+10（脚本）",
       'data-adj="-1"' in js and "sr-adj-clear" in js and 'data-adj="5"' in js and 'data-adj="10"' in js)
 check("脚本含新建出库单自动复制上一单明细", "metaLastItems" in js)

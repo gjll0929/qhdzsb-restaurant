@@ -201,9 +201,9 @@ s, js = call(admin, "GET", "/static/app.js")
 if isinstance(js, bytes):
     js = js.decode("utf-8", "ignore")
 for key, label in (("bigPhotoHtml", "入库大图"), ("prodThumbHtml", "缩略图"), ("data-zoom", "点击放大"),
-                   ("oe-photo-cell", "出库单行照片"), ("sr-photo", "结算行照片"),
-                   ("td-prod", "单据/审核照片"), ("st-item", "盘点行照片")):
+                   ("sr-photo", "结算行照片"), ("td-prod", "单据/审核照片"), ("st-item", "盘点行照片")):
     check("前端包含" + label, key in js)
+check("出库单行照片已移除（v1.0.3 需求）", "oe-photo-cell" not in js)
 s, css = call(admin, "GET", "/static/app.css")
 if isinstance(css, bytes):
     css = css.decode("utf-8", "ignore")
