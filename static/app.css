@@ -399,7 +399,7 @@ body.modal-open { overflow: hidden; }
   background: #FBFBFD; box-shadow: inset 0 0 0 1.5px rgba(60, 60, 67, .14);
   overflow: hidden;
 }
-#oe_signCanvas {
+#oe_signCanvas, #ap_signCanvas {
   display: block; width: 100%; height: 140px;
   touch-action: none; cursor: crosshair;
   -webkit-user-select: none; user-select: none;

@@ -1600,7 +1600,8 @@
         ' · 当前状态 ' + (STATUS_TEXT[order.status] || order.status) + '</div>';
       $('ap_addRow').click();
       openModal('appendModal');
-      requestAnimationFrame(function () { setupAppendSignPad(); });
+      // 立即初始化：确保用户一打开就能签；如动画期间量到 0 宽度，setup 内部会重试
+      setupAppendSignPad();
     }).catch(function (e) { toast(e.message); });
   }
 
@@ -1659,9 +1660,17 @@
     if (!cv) return;
     var rect = cv.getBoundingClientRect();
     var width = rect.width || 300;
+    var height = rect.height || 140;
+    if (width < 10) {
+      // 弹窗已关闭则不再重试，避免定时器空转
+      if ($('appendModal').classList.contains('show')) {
+        setTimeout(function () { setupAppendSignPad(); }, 120);
+      }
+      return;
+    }
     var dpr = window.devicePixelRatio || 1;
     cv.width = Math.round(width * dpr);
-    cv.height = Math.round(130 * dpr);
+    cv.height = Math.round(height * dpr);
     var ctx = cv.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.lineWidth = 2.4;

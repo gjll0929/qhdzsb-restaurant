@@ -80,6 +80,12 @@ s, css = call(admin, "GET", "/static/app.css")
 css = css if isinstance(css, str) else ""
 check("样式：追加记录样式存在", ".append-record" in css and ".ap-sign" in css)
 check("样式：低库存选中高亮", ".stat-card.warn.active" in css)
+# 追加签字板必须与结算签字板同款尺寸/禁用触摸滚动，否则手机上签不出字
+check("样式：追加签字板 canvas 尺寸与触摸锁定",
+      "#oe_signCanvas, #ap_signCanvas" in css and "touch-action: none" in css)
+check("脚本：追加签字板按实际尺寸初始化",
+      "function setupAppendSignPad" in js and "var height = rect.height || 140" in js
+      and "setupAppendSignPad();" in js)
 
 # ---------- 2. 分类包含客存酒水 ----------
 s, d = call(admin, "GET", "/api/items")
