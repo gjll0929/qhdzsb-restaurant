@@ -691,6 +691,16 @@
   <!-- 设置页 -->
   <div class="page-panel" id="settingsPanel" style="display:none">
     <div class="panel-head"><h2 class="page-title">设置</h2></div>
+    <!-- 应用内更新：检查版本 / 下载安装最新 APK -->
+    <div class="settings-section" id="appUpdateSection">
+      <h3>软件更新</h3>
+      <div class="update-card" id="updateCard">正在检查最新版本…</div>
+      <div class="update-progress" id="updateProgress" style="display:none">
+        <div class="update-bar" id="updateBar"></div>
+        <span id="updateProgressText">准备下载…</span>
+      </div>
+      <div class="update-actions" id="updateActions"></div>
+    </div>
     <div class="settings-section" id="userSection" style="display:none">
       <h3>成员管理</h3>
       <div id="userList" class="user-list"></div>

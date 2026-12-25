@@ -603,6 +603,7 @@
       loadStocktakes();
     }
     if (tab === 'tableware') loadTableware();
+    if (tab === 'settings') loadAppUpdate();
     if (tab === 'records') {
       if (recordsCache.length) renderRecords(recordsCache);
       loadRecords();
@@ -3222,7 +3223,103 @@
       api('/api/logout', { method: 'POST' }).then(function () { location.href = '/login'; });
     });
 
+    $('updateActions').addEventListener('click', function (e) {
+      var btn = e.target.closest('#upInstallBtn, #upRecheckBtn');
+      if (!btn) return;
+      if (btn.id === 'upRecheckBtn') { loadAppUpdate(); return; }
+      if (btn.id === 'upInstallBtn') {
+        var rel = appUpdateState.info && appUpdateState.info.release;
+        if (!rel || appUpdateState.busy) return;
+        if (!window.QinShiBanApp || typeof window.QinShiBanApp.downloadAndInstall !== 'function') {
+          toast('当前 App 不支持应用内安装，请使用浏览器下载');
+          return;
+        }
+        appUpdateState.busy = true;
+        $('updateProgress').style.display = 'block';
+        $('updateBar').style.width = '0%';
+        $('updateProgressText').textContent = '正在连接服务器…';
+        try {
+          window.QinShiBanApp.downloadAndInstall(rel.download_url, rel.file_name);
+        } catch (err) {
+          appUpdateState.busy = false;
+          window.QinShiBanUpdate.onError(err.message || '无法启动下载');
+        }
+      }
+    });
+
     $('menuBtn').addEventListener('click', function () { switchTab('settings'); });
+  }
+
+  /* ---------- 软件更新：应用内检查版本 / 下载安装 APK ---------- */
+  var APP_VER_RE = /Qinshiban\/(\d+(?:\.\d+){1,3})/i;
+  var appUpdateState = { info: null, busy: false };
+
+  window.QinShiBanUpdate = {
+    onProgress: function (p) {
+      var pct = Math.max(0, Math.min(100, Number(p) || 0));
+      $('updateProgress').style.display = 'block';
+      $('updateBar').style.width = pct + '%';
+      $('updateProgressText').textContent = '正在下载安装包 ' + Math.round(pct) + '%';
+    },
+    onReady: function () {
+      $('updateBar').style.width = '100%';
+      $('updateProgressText').textContent = '下载完成，正在打开安装界面…';
+      appUpdateState.busy = false;
+      toast('下载完成，请在系统提示中确认安装');
+    },
+    onError: function (msg) {
+      $('updateProgress').style.display = 'none';
+      appUpdateState.busy = false;
+      toast('更新失败：' + (msg || '未知错误'));
+    }
+  };
+
+  function fmtApkSize(n) {
+    return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  }
+
+  function loadAppUpdate() {
+    var cv = (APP_VER_RE.exec(navigator.userAgent || '') || [])[1] || '';
+    api('/api/app/version?client_version=' + encodeURIComponent(cv)).then(function (info) {
+      appUpdateState.info = info;
+      renderAppUpdate();
+    }).catch(function (e) {
+      $('updateCard').innerHTML = '<div class="up-title">检查更新失败</div><div class="up-sub">' + esc(e.message || '网络异常') + '</div>';
+      $('updateActions').innerHTML = '<button class="btn btn-ghost btn-block" id="upRecheckBtn">重新检查</button>';
+    });
+  }
+
+  function renderAppUpdate() {
+    var info = appUpdateState.info;
+    if (!info) return;
+    var rel = info.release;
+    var cur = info.client_is_app ? ('安卓 App v' + (info.client_version || '')) : '浏览器访问';
+    if (!rel) {
+      $('updateCard').innerHTML = '<div class="up-title">暂无可下载安装包</div><div class="up-sub">当前：' + esc(cur) + '</div>';
+      $('updateActions').innerHTML = '<button class="btn btn-ghost btn-block" id="upRecheckBtn">重新检查</button>';
+      return;
+    }
+    var badge = info.has_update
+      ? '<span class="up-badge new">有新版本</span>'
+      : '<span class="up-badge ok">已是最新版</span>';
+    $('updateCard').innerHTML =
+      '<div class="up-title">' + badge + '<b>v' + esc(rel.version) + '</b>' +
+        (rel.published_at ? '<span class="up-date">' + esc(rel.published_at) + '</span>' : '') + '</div>' +
+      '<div class="up-sub">当前：' + esc(cur) + ' · 安装包 ' + fmtApkSize(rel.size) + '</div>' +
+      '<div class="up-notes">' + esc(rel.notes) + '</div>';
+    var btns = '';
+    if (info.has_update) {
+      if (window.QinShiBanApp && typeof window.QinShiBanApp.downloadAndInstall === 'function') {
+        btns += '<button class="btn btn-primary btn-block btn-lg" id="upInstallBtn">下载并安装 v' + esc(rel.version) + '</button>';
+      } else {
+        btns += '<a class="btn btn-primary btn-block" href="' + esc(rel.download_url) + '">下载安装包 v' + esc(rel.version) + '</a>';
+        if (info.client_is_app) {
+          btns += '<div class="up-tip">当前 App 版本较旧，不支持应用内直接安装；请用手机浏览器打开本页面下载安装，或联系管理员获取安装包。</div>';
+        }
+      }
+    }
+    btns += '<button class="btn btn-ghost btn-block" id="upRecheckBtn">检查更新</button>';
+    $('updateActions').innerHTML = btns;
   }
 
   /* ---------- 初始化 ---------- */

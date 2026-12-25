@@ -6,6 +6,8 @@
 > 局域网访问地址：**http://192.168.3.69:5000**（手机连同一 WiFi 即可打开）。
 > 管理员账号：`admin / admin123`（请尽快修改）。
 >
+> **v1.0.5 更新（2026-12-25，已部署 NAS + 新版 App v1.0.3）**：新增**应用内软件更新**——「设置 → 软件更新」自动检查最新版本，App 内点「下载并安装」即通过信任内置自签 CA 的 HTTPS 通道下载安装包并拉起系统安装界面，**以后发版只需把新 APK 放进服务端 `data/releases/`，不用再单独分发软件包**。服务端新增 `/api/app/version`（版本清单，含版本号、大小、SHA-256、更新说明）与 `/api/app/download`（登录后下载最新 APK）；发布包随 `data/` 卷持久化，换包无需重建容器。备份：`backups/liquor-stock-backup-20261225-v105.tgz`。**注意：首次需在手机上安装带更新功能的 `dist/秦石办-v1.0.3.apk`（versionCode 4 / versionName 1.0.3，覆盖安装即可），之后全部走应用内更新。**
+>
 > **v1.0.4 更新（2026-12-25，已部署 NAS）**：①**日加补贴时段调整**（每档 10 元/人·次，各项可叠加）：上午按开始时间 6:55 前 2 档 ¥20、8:55 前 1 档 ¥10；下午按结束时间 21:05 后 1 档 ¥10、22:35 后 2 档 ¥20；服务时段与中午 13:35–15:55 有交集另加 1 档 ¥10；值班固定 ¥10。最高 5 档 ¥50/人·次。②补贴保存后**自动把当日汇总提交管理员审核**；管理员确认通过后**自动关闭汇总弹窗**。③**登记明细页新增大号「管理员确认每日补贴汇总」按钮**，无需切到统计汇总页；确认通过按钮同步加大。④补贴登记/编辑弹窗新增**现场拍照上传**（最多 4 张，自动压缩、可点击放大）。⑤修复待结算单据点击「费用结算」无反应的 bug（`openSettle` 中未定义变量 `ret` 导致抛错）。备份：`backups/liquor-stock-backup-20261225-v104.tgz`。
 >
 > **v1.0.3 更新（2026-12-21，已部署 NAS）**：按老大 6 条意见调整——①新建/编辑出库单明细**去掉左侧商品缩略图与出库数下方 1/2/4/6 快捷按钮**；②厅房候选项移除「牡丹厅」（历史单据保留不改）；③库存页「低库存项」统计卡片**可点击只看低库存**（与临期卡片一致，再点恢复）；④酒水分类新增「**客存酒水**」，分类栏**取消「全部」页签**（默认显示第一个分类）；⑤「添加酒水」按钮**移到页面最上方**；⑥待扣库单据新增「**追加酒水**」功能：追加数量自动累加到同名酒水明细（同批多条先合并）、实用量与费用按当前售价同步增加，每次追加由**经手人独立手写签字**留痕并单独保存追加明细，单据状态仍为「待扣库」等待库管员扣库；已扣库单据不可追加。追加记录（经手人、角色、时间、签字、明细）在单据详情展示。备份：`backups/liquor-stock-backup-20261221-v103.tgz`。
@@ -104,7 +106,12 @@
 - **架构**：公网 `https://110.249.166.70:5443` → 路由器端口映射 → NAS `5443`（Caddy 容器 `liquor-stock-https`，加载 `certs/server.crt`）→ `liquor-stock:5000`。
 - **证书**：`https/gen_certs.py` 生成自建根 CA（`ca.crt`，有效期至 2046）与服务器证书（`server.crt`，SAN=IP 110.249.166.70、192.168.3.69，有效期至 2036）。`ca.key`/`server.key` 为私钥，不进 git（`certs/` 已忽略），勿外传。
 - **NAS 文件**：`Caddyfile`、`certs/server.crt`、`certs/server.key`，`docker-compose.yml` 增加 `caddy` 服务（`caddy:2-alpine`，映射 `5443:5443`）。
-- **安卓 App「秦石办」**：`dist/秦石办-v1.0.2.apk`（包名 `com.qinshiban.app`，versionCode 3 / versionName 1.0.2，minSdk 24 / targetSdk 34，v2+v3 签名，可直接覆盖安装旧版）。**按网络自动选线路**：WiFi/有线优先 `https://192.168.3.69:5443/`，4G/5G 优先 `https://110.249.166.70:5443/`；首选线路不通自动探测并切到另一条（顶部提示“已自动切换”），网络变化（WiFi↔移动）自动重新探测重连，回到前台时若停在错误页也会重试；错误页保留「使用局域网地址」并新增「使用外网地址（4G/5G）」，也可手改地址。工程源码与签名 keystore 在 `apk/qinshiban/`（`bash build.sh` 可重新打包，详见 `dist/秦石办-安装使用说明.md`）。
+- **安卓 App「秦石办」**：`dist/秦石办-v1.0.3.apk`（包名 `com.qinshiban.app`，versionCode 4 / versionName 1.0.3，minSdk 24 / targetSdk 34，v2+v3 签名，可直接覆盖安装旧版）。**按网络自动选线路**：WiFi/有线优先 `https://192.168.3.69:5443/`，4G/5G 优先 `https://110.249.166.70:5443/`；首选线路不通自动探测并切到另一条（顶部提示“已自动切换”），网络变化（WiFi↔移动）自动重新探测重连，回到前台时若停在错误页也会重试；错误页保留「使用局域网地址」并新增「使用外网地址（4G/5G）」，也可手改地址。**应用内更新**：「设置 → 软件更新」检查并下载安装最新版，走信任内置自签根 CA 的 HTTPS 下载，由 FileProvider 授权系统安装器安装（需允许本应用安装未知来源应用一次）。工程源码与签名 keystore 在 `apk/qinshiban/`（`bash build.sh` 可重新打包，详见 `dist/秦石办-安装使用说明.md`）。
+- **以后发布新版 App（无需再逐个分发安装包）**：
+  1. 用 `apk/qinshiban/build.sh` 打包新 APK（递增 `AndroidManifest.xml` 的 `versionCode`/`versionName` 与 `build.sh` 的 `APK_NAME`），把产物复制到 `dist/秦石办-vX.Y.Z.apk`；
+  2. 把 APK 复制到 `data/releases/`（如 `data/releases/qinshiban-vX.Y.Z.apk`），并更新 `data/releases/version.json` 的 `version`、`code`、`file`、`notes`、`published_at`；
+  3. 执行 `python ../https/deploy_nas.py upload`（只传文件即可，容器不用重建；`download` 接口实时读取 `data/releases/`）；
+  4. 各岗位在 App「设置 → 软件更新」点「下载并安装」即可完成升级。若不放 `version.json`，服务端会按文件名 `qinshiban-vX.Y.Z.apk` 自动识别最大版本。
 - **台式机**：局域网继续用 `http://192.168.3.69:5000`；外网访问 `https://110.249.166.70:5443` 需导入 `dist/秦石办-根证书.crt` 到「受信任的根证书颁发机构」（或首次点“继续前往”）。
 - **安全**：`SESSION_COOKIE_HTTPONLY` + `SameSite=Lax`；登录限速见 `test_v8.py`（14 项）；`usesCleartextTraffic=false`，App 仅信任系统 CA + 内置 `res/raw/qinshiban_ca.pem`，证书不匹配直接拒绝。
 - **注意**：公网 IP 变更需重签证书（改 `https/gen_certs.py` 的 `PUBLIC_IP`）并重新打包 APK、电脑重新导入新根证书。
@@ -122,7 +129,8 @@ liquor-stock/
 │   ├── app.css            # 主界面样式（移动端优先，含出库单）
 │   ├── app.js             # 主界面逻辑（含出库单）
 │   └── login.js           # 登录逻辑
-├── data/                  # 数据目录（SQLite 数据库、密钥、uploads 签字/照片，需持久化）
+├── data/                  # 数据目录（SQLite 数据库、密钥、uploads 签字/照片、releases 发布的 APK，需持久化）
+│   └── releases/          # 应用内更新发布包（qinshiban-vX.Y.Z.apk + version.json）
 ├── requirements.txt       # Python 依赖
 ├── Dockerfile
 ├── docker-compose.yml
@@ -138,6 +146,7 @@ liquor-stock/
 ├── test_v101.py           # v1.0.1：餐具分类/位置记忆/分厅房盘点/出库单/扣库/页面结构自检
 ├── test_v103.py           # v1.0.3：去logo/快捷数字、牡丹厅移除、低库存筛选、客存酒水、追加酒水（签字/累加/扣库）
 ├── test_v104.py           # v1.0.4：新补贴时段/照片上传/自动提交审核/管理员确认按钮/费用结算修复
+├── test_v105.py           # v1.0.5：应用内更新（版本接口/APK 下载/发布目录容错/设置页结构）
 └── README.md
 ```
 

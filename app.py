@@ -20,7 +20,7 @@ from functools import wraps
 
 from flask import (
     Flask, request, session, jsonify, Response,
-    render_template, redirect, url_for, g, send_from_directory,
+    render_template, redirect, url_for, g, send_from_directory, send_file,
 )
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -30,9 +30,11 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 DB_PATH = os.path.join(DATA_DIR, "stock.db")
 SECRET_PATH = os.path.join(DATA_DIR, "secret_key")
 UPLOAD_DIR = os.path.join(DATA_DIR, "uploads")   # 签字/照片留痕存放目录（随 data 卷持久化）
+RELEASE_DIR = os.path.join(DATA_DIR, "releases")  # 安卓安装包发布目录（随 data 卷持久化，换包无需重建容器）
 
 os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+os.makedirs(RELEASE_DIR, exist_ok=True)
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024   # 单次提交上限，防止图片过大
@@ -3256,6 +3258,134 @@ def api_tableware_logs():
 @login_required
 def uploaded_file(filename):
     return send_from_directory(UPLOAD_DIR, filename)
+
+
+# ----------------------------- 应用内更新（APK 托管 / 版本检查） -----------------------------
+_RELEASE_CACHE = {"key": None, "info": None}
+_APK_MIME = "application/vnd.android.package-archive"
+_UA_VER_RE = re.compile(r"Qinshiban/(\d+(?:\.\d+){1,3})", re.I)
+_APK_NAME_RE = re.compile(r"(?:qinshiban|秦石办)-v?(\d+(?:\.\d+){1,3})\.apk$", re.I)
+
+
+def _ver_tuple(s):
+    try:
+        return tuple(int(x) for x in str(s or "").strip().split("."))
+    except Exception:
+        return (0,)
+
+
+def _cmp_ver(a, b):
+    x, y = _ver_tuple(a), _ver_tuple(b)
+    n = max(len(x), len(y))
+    x += (0,) * (n - len(x))
+    y += (0,) * (n - len(y))
+    return (x > y) - (x < y)
+
+
+def _current_release():
+    """读取 RELEASE_DIR 中最新发布的 APK 清单；返回 None 表示尚未发布。
+
+    发布规则：把 APK 放进 data/releases/，可选附 version.json 写版本说明。
+    有 version.json 时以其 version/file/notes/published_at 为准；否则按文件名版本号自动取最大。
+    文件大小与 SHA-256 按 (路径, mtime, 大小) 缓存，避免每次请求重复读全文件。
+    """
+    try:
+        entries = [e for e in os.listdir(RELEASE_DIR)
+                   if os.path.isfile(os.path.join(RELEASE_DIR, e)) and e.lower().endswith(".apk")]
+    except OSError:
+        return None
+    meta = {}
+    meta_path = os.path.join(RELEASE_DIR, "version.json")
+    if os.path.isfile(meta_path):
+        try:
+            with open(meta_path, "r", encoding="utf-8") as f:
+                m = json.load(f)
+            if isinstance(m, dict):
+                meta = m
+        except Exception:
+            meta = {}
+
+    chosen = None
+    fname = str(meta.get("file") or "").strip()
+    if fname and os.path.basename(fname) == fname and fname in entries:
+        chosen = fname
+    if chosen is None:
+        cands = []
+        for e in entries:
+            m = _APK_NAME_RE.match(e)
+            if m:
+                cands.append((_ver_tuple(m.group(1)), e))
+        if cands:
+            cands.sort(key=lambda x: x[0])
+            chosen = cands[-1][1]
+    if chosen is None:
+        return None
+
+    path = os.path.join(RELEASE_DIR, chosen)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (path, st.st_mtime_ns, st.st_size)
+    if _RELEASE_CACHE["key"] != key:
+        import hashlib
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        name_ver = _APK_NAME_RE.match(chosen)
+        ver = str(meta.get("version") or (name_ver.group(1) if name_ver else "0.0.0")).strip()
+        try:
+            code = int(meta.get("code") or 0)
+        except Exception:
+            code = 0
+        _RELEASE_CACHE["info"] = {
+            "version": ver,
+            "code": code,
+            "file_name": chosen,
+            "size": st.st_size,
+            "sha256": h.hexdigest(),
+            "notes": str(meta.get("notes") or "体验优化与问题修复，建议更新。")[:500],
+            "published_at": str(meta.get("published_at") or "")[:40],
+            "download_url": "/api/app/download",
+        }
+        _RELEASE_CACHE["key"] = key
+    return dict(_RELEASE_CACHE["info"])
+
+
+@app.get("/api/app/version")
+@login_required
+def api_app_version():
+    """检查安卓客户端是否存在新版本。UA 形如 ... Qinshiban/1.0.2。"""
+    ua = request.headers.get("User-Agent", "")
+    m = _UA_VER_RE.search(ua)
+    client_is_app = bool(m)
+    client_ver = (request.args.get("client_version") or "").strip() or (m.group(1) if m else "")
+    rel = _current_release()
+    latest = rel["version"] if rel else ""
+    has_update = bool(rel and (not client_is_app or (client_ver and _cmp_ver(latest, client_ver) > 0)))
+    return jsonify({
+        "ok": True,
+        "client_is_app": client_is_app,
+        "client_version": client_ver,
+        "latest_version": latest,
+        "latest_code": rel["code"] if rel else 0,
+        "has_update": has_update,
+        "release": rel,
+    })
+
+
+@app.get("/api/app/download")
+@login_required
+def api_app_download():
+    """下载最新安卓安装包（需登录；APK 放在 data/releases/，换包无需重建容器）。"""
+    rel = _current_release()
+    if not rel:
+        return jsonify({"ok": False, "error": "服务端暂未发布安装包"}), 404
+    path = os.path.join(RELEASE_DIR, rel["file_name"])
+    return send_file(path, mimetype=_APK_MIME, as_attachment=True,
+                     download_name="秦石办-v%s.apk" % rel["version"],
+                     conditional=True, max_age=0)
 
 
 # ----------------------------- 静态 / 启动 -----------------------------
