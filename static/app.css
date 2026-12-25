@@ -1013,3 +1013,15 @@ textarea.field-input:focus { background: #fff; box-shadow: 0 0 0 3px rgba(0, 122
 .append-record .ap-sign .sign-img.small { max-height: 52px; }
 #appendModal .oe-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) 76px 34px; }
 #appendModal .oe-row .ap-qty { text-align: center; }
+
+/* ===== v1.0.4：登记明细页管理员确认大按钮 / 补贴现场照片 ===== */
+.ot-admin-confirm-bar {
+  background: var(--primary-tint); border-radius: 14px; padding: 12px 12px 10px;
+  margin-bottom: 12px; text-align: center;
+}
+.btn-lg { min-height: 48px; font-size: 16px; font-weight: 700; border-radius: 13px; }
+.ot-admin-confirm-bar .btn-lg { width: 100%; }
+.ot-admin-confirm-tip { font-size: 12px; color: var(--text-2); margin-top: 7px; }
+#otDayFoot .btn-lg { min-height: 46px; font-size: 15.5px; }
+.ot-photos { margin: 8px 0; }
+.ot-photos .prod-thumb { width: 52px; height: 52px; }

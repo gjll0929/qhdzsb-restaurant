@@ -163,8 +163,8 @@ check("只读成员不能删除人员", s == 403, str(s))
 
 # ---------- 3. 登记校验与分档计算 ----------
 bad_cases = [
-    ({"work_date": D1, "type": "日加补贴", "start_time": "08:30", "end_time": "18:30", "persons": ["张补贴"]}, "未达补贴时段被拒"),
-    ({"work_date": D1, "type": "日加补贴", "start_time": "08:30", "end_time": "12:01", "persons": ["张补贴"]}, "8:30起12:01止未达时段被拒"),
+    ({"work_date": D1, "type": "日加补贴", "start_time": "09:00", "end_time": "12:00", "persons": ["张补贴"]}, "未达补贴时段被拒"),
+    ({"work_date": D1, "type": "日加补贴", "start_time": "09:00", "end_time": "13:00", "persons": ["张补贴"]}, "9:00起13:00止未达时段被拒"),
     ({"work_date": D1, "type": "工作日", "persons": ["张补贴"]}, "旧加班类型被拒"),
     ({"work_date": D1, "type": "休息日", "persons": ["张补贴"]}, "休息日类型被拒"),
     ({"work_date": D1, "type": "值班"}, "未勾选人员被拒"),
@@ -182,17 +182,17 @@ for payload, label in bad_cases:
 s, d = call(cashier, "GET", "/api/overtime?month=" + MONTH)
 check("校验失败不产生记录", s == 200 and len(d.get("records", [])) == 0, str(len(d.get("records", []))))
 
-# 分档边界（以对客服务起止时间为计算点）
+# 分档边界（以对客服务起止时间为计算点，v1.0.4 新时段规则）
 tier_cases = [
-    ("08:20", "12:00", 1, 10, "早班一档（8:20 起）"),
-    ("08:29", "12:00", 1, 10, "早 8:29 含，一档"),
-    ("14:00", "18:31", 1, 10, "晚 18:31 含，一档"),
-    ("14:00", "18:40", 1, 10, "晚班一档"),
-    ("06:20", "12:00", 2, 20, "早 6:20 起，双档"),
-    ("06:29", "12:00", 2, 20, "早 6:29 含，双档"),
-    ("07:00", "21:40", 2, 20, "晚 21:40 止，双档"),
-    ("07:00", "21:31", 2, 20, "晚 21:31 含，双档"),
-    ("07:00", "12:00", 1, 10, "早 7:00 无晚班，仅一档"),
+    ("08:20", "12:00", 1, 10, "上午8:55前一档（8:20 起）"),
+    ("08:29", "12:00", 1, 10, "上午8:29 一档"),
+    ("14:00", "18:31", 1, 10, "中午交集一档"),
+    ("14:00", "18:40", 1, 10, "中午交集一档（下午班）"),
+    ("06:20", "12:00", 2, 20, "上午6:55前双档"),
+    ("06:29", "12:00", 2, 20, "上午6:29 双档"),
+    ("09:00", "21:40", 2, 20, "下午21:05后一档 + 中午一档 = 2档"),
+    ("09:00", "21:31", 2, 20, "下午21:31 一档 + 中午一档 = 2档"),
+    ("07:00", "12:00", 1, 10, "上午7:00 一档，无中午交集"),
 ]
 for st, et, tier, amt, label in tier_cases:
     s, d = call(cashier, "POST", "/api/overtime", {
@@ -209,7 +209,7 @@ check("分档测试后清理", len(d.get("records", [])) == 0, str(len(d.get("re
 s, d = call(cashier, "POST", "/api/overtime", {"work_date": D1, "type": "值班", "persons": ["张补贴", "李补贴", "王补贴"], "note": "值班三班"})
 duty_batch = d.get("batch_no", "")
 duty_recs = d.get("records", [])
-check("值班登记：3 人同批次", s == 200 and len(duty_recs) == 3 and d.get("amount_per_person") == 10 and d.get("total_amount") == 30 and d.get("tier") == 0, str(d)[:140])
+check("值班登记：3 人同批次", s == 200 and len(duty_recs) == 3 and d.get("amount_per_person") == 10 and d.get("total_amount") == 30 and d.get("tier") == 1, str(d)[:140])
 check("同批次共用 batch_no 且各自 10 元", len({r["batch_no"] for r in duty_recs}) == 1 and all(r["amount"] == 10 for r in duty_recs))
 check("值班无需起止时间", all(r["start_time"] == "" and r["end_time"] == "" for r in duty_recs))
 check("登记留痕登记人", all(r["operator"] == "cashier_v6" for r in duty_recs))
@@ -337,7 +337,7 @@ check("驳回后汇总日状态为已驳回", {x["date"]: x for x in d.get("days
 
 # 驳回后允许结算员修改记录，修改会重置当日提交状态
 s, d = call(cashier, "PUT", "/api/overtime/batch/" + b1, {
-    "work_date": D1, "type": "日加补贴", "start_time": "08:00", "end_time": "18:40",
+    "work_date": D1, "type": "日加补贴", "start_time": "08:00", "end_time": "12:00",
     "persons": ["张补贴", "李补贴"], "note": "早班服务（已核对）",
 })
 check("驳回后可修改当日记录", s == 200 and d.get("tier") == 1, str(d)[:140])

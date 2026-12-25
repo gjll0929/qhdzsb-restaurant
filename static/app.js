@@ -1385,7 +1385,7 @@
         if (ret > outQty) ret = outQty;
         return ret;
       }
-      orderState.settleQty[sid] = clampRet(ret);
+      orderState.settleQty[sid] = clampRet(orderState.settleQty[sid] || 0);
       input.addEventListener('input', function () {
         if (input.value === '') { paint(0, false); return; }
         var ret = clampRet(input.value);
@@ -1851,7 +1851,7 @@
   var otState = {
     sub: 'records', month: todayStr().slice(0, 7), keyword: '',
     records: [], summary: {}, days: [], persons: [],
-    editBatch: null, editType: '日加补贴', selected: [], timer: null,
+    editBatch: null, editType: '日加补贴', selected: [], editPhotos: [], timer: null,
     dayDate: '', day: null
   };
 
@@ -1936,12 +1936,13 @@
           type: r.ot_type, start: r.start_time || '', end: r.end_time || '', tier: r.tier || 0,
           amount: r.amount || 0, note: r.note || '', operator: r.operator || '',
           created_at: r.created_at || '', day_status: r.day_status || 'unsubmitted',
-          names: [], total: 0
+          photos: [], names: [], total: 0
         };
         list.push(map[key]);
       }
       var b = map[key];
       b.names.push(r.person_name);
+      if (!b.photos.length && r.photos && r.photos.length) b.photos = r.photos.slice();
       b.total = Math.round((b.total + (r.amount || 0)) * 100) / 100;
       if (!b.note && r.note) b.note = r.note;
       if (!b.created_at && r.created_at) b.created_at = r.created_at;
@@ -1951,8 +1952,8 @@
 
   function otTierText(b) {
     if (b.type === '值班') return '值班 · 10元/人·次';
-    if (b.tier >= 2) return '双档 · 20元/人·次';
-    return '一档 · 10元/人·次';
+    var tier = parseInt(b.tier || 0, 10);
+    return tier + ' 档 · ' + fmtMoney(tier * 10) + '元/人·次';
   }
 
   function otTimeText(b) {
@@ -1960,7 +1961,19 @@
     return (b.start || '—') + '–' + (b.end || '—');
   }
 
+  function renderOtAdminConfirmBar() {
+    var bar = $('otAdminConfirmBar');
+    if (!bar) return;
+    bar.style.display = IS_ADMIN ? 'block' : 'none';
+    if (!IS_ADMIN) return;
+    var pending = (otState.days || []).filter(function (d) { return d.status === 'pending'; });
+    $('otAdminConfirmTip').textContent = pending.length
+      ? '待确认：' + pending.map(function (d) { return d.date; }).join('、')
+      : '当前暂无待确认的每日汇总';
+  }
+
   function renderOvertime() {
+    renderOtAdminConfirmBar();
     var s = otState.summary || {};
     $('otStats').innerHTML =
       '<div class="ot-stat"><span>补贴人次</span><b>' + (s.count || 0) + '</b></div>' +
@@ -1993,6 +2006,8 @@
         '<div class="ot-side"><div class="ot-amount">¥' + fmtMoney(b.total) + '</div>' +
           '<span class="ot-daytag otd-' + esc(b.day_status) + '">' + esc(OT_DAY_STATUS[b.day_status] || '待提交') + '</span></div></div>' +
         '<div class="ot-persons">' + names + '</div>' +
+        (b.photos && b.photos.length ? '<div class="photo-grid detail-photos ot-photos">' +
+          b.photos.map(function (u) { return prodThumbHtml(u, '补贴现场照片'); }).join('') + '</div>' : '') +
         '<div class="order-meta"><span>登记人 <b>' + esc(b.operator || '—') + '</b></span>' +
           '<span>登记时间 <b>' + esc(b.created_at || '—') + '</b></span></div>' +
         (b.note ? '<div class="order-note">' + esc(b.note) + '</div>' : '') +
@@ -2086,17 +2101,19 @@
     } else {
       var s = otParseHM($('ot_start').value), e = otParseHM($('ot_end').value);
       if (s === null || e === null) {
-        rule = '请填写对客服务起止时间（早8:29前 / 晚18:31后计发 ¥10；早6:29前 / 晚21:31后再计发 ¥10）';
+        rule = '请填写对客服务起止时间（上午6:55前¥20、8:55前¥10；下午21:05后¥10、22:35后¥20；中午13:35-15:55有交集另加¥10，各项可叠加）';
       } else {
-        var t1 = s <= 8 * 60 + 29 || e >= 18 * 60 + 31;
-        var t2 = s <= 6 * 60 + 29 || e >= 21 * 60 + 31;
-        var tier = (t1 ? 1 : 0) + (t2 ? 1 : 0);
+        var parts = [], tier = 0;
+        if (s <= 6 * 60 + 55) { tier += 2; parts.push('上午6:55前 ¥20'); }
+        else if (s <= 8 * 60 + 55) { tier += 1; parts.push('上午8:55前 ¥10'); }
+        if (e >= 22 * 60 + 35) { tier += 2; parts.push('下午22:35后 ¥20'); }
+        else if (e >= 21 * 60 + 5) { tier += 1; parts.push('下午21:05后 ¥10'); }
+        if (s <= e && s <= 15 * 60 + 55 && e >= 13 * 60 + 35) { tier += 1; parts.push('中午时段 ¥10'); }
         if (!tier) {
-          rule = '该起止时间未达到补贴时段（早8:29前 / 晚18:31后），不可计发';
-        } else if (tier === 1) {
-          per = 10; rule = '一档：10 元/人·次（早8:29前 / 晚18:31后）';
+          rule = '该起止时间未达到补贴时段（上午8:55前 / 下午21:05后 / 中午13:35-15:55）';
         } else {
-          per = 20; rule = '双档：一档 ¥10 + 重新计发 ¥10 = 20 元/人·次';
+          per = tier * 10;
+          rule = parts.join(' + ') + ' = ' + per + ' 元/人·次';
         }
       }
     }
@@ -2121,6 +2138,8 @@
       $('ot_end').value = le;
     }
     $('ot_note').value = first ? (first.note || '') : '';
+    otState.editPhotos = first ? ((first.photos || []).slice()) : [];
+    renderPhotos('otPhotos', otState.editPhotos);
     otState.selected = recs.map(function (r) { return r.person_name; });
     otSyncType();
     otRefreshPersonChips();
@@ -2133,7 +2152,8 @@
     var wd = $('ot_date').value;
     if (!wd) { toast('请选择补贴日期'); return; }
     var type = otState.editType;
-    var payload = { work_date: wd, type: type, note: ($('ot_note').value || '').trim(), persons: otState.selected.slice() };
+    var payload = { work_date: wd, type: type, note: ($('ot_note').value || '').trim(),
+                    persons: otState.selected.slice(), photos: otState.editPhotos.slice() };
     if (type === '日加补贴') {
       payload.start_time = $('ot_start').value;
       payload.end_time = $('ot_end').value;
@@ -2152,7 +2172,16 @@
         } catch (e) {}
       }
       closeModal('otModal');
-      toast((batch ? '已保存' : '已登记') + ' ' + payload.persons.length + ' 人，每人 ¥' + fmtMoney(res.amount_per_person));
+      // 确认保存后自动把当日汇总提交管理员审核
+      return api('/api/overtime/day-review', { method: 'POST', body: { date: wd } })
+        .then(function () {
+          toast((batch ? '已保存' : '已登记') + ' ' + payload.persons.length + ' 人，每人 ¥' +
+            fmtMoney(res.amount_per_person) + '；已自动提交管理员确认');
+        })
+        .catch(function (e) {
+          toast((batch ? '已保存' : '已登记') + ' 成功；自动提交未成功：' + e.message);
+        });
+    }).then(function () {
       loadOvertime();
     }).catch(function (e) { toast(e.message); });
   }
@@ -2213,7 +2242,7 @@
     html += '<div class="report-sec"><h3>登记明细</h3><table class="detail-table report-table"><thead><tr>' +
       '<th>姓名</th><th>类型</th><th>起止时间</th><th>档位</th><th>金额(¥)</th><th>备注</th></tr></thead><tbody>' +
       (s.records || []).map(function (r) {
-        var tierTxt = r.ot_type === '值班' ? '值班' : (r.tier >= 2 ? '双档+20' : '一档+10');
+        var tierTxt = r.ot_type === '值班' ? '值班' : ((r.tier || 0) + '档 +' + fmtMoney((r.tier || 0) * 10));
         var timeTxt = r.ot_type === '值班' ? '—' : esc((r.start_time || '—') + '–' + (r.end_time || '—'));
         return '<tr><td class="name">' + esc(r.person_name) + '</td><td>' + esc(r.ot_type) + '</td><td>' + timeTxt +
           '</td><td>' + tierTxt + '</td><td>' + fmtMoney(r.amount) + '</td><td>' + esc(r.note || '') + '</td></tr>';
@@ -2235,7 +2264,7 @@
     }
     if (CAN_REVIEW && st === 'pending') {
       foot += '<button class="btn btn-ghost" id="otDayReject">驳回</button>' +
-        '<button class="btn btn-primary" id="otDayApprove">确认通过</button>';
+        '<button class="btn btn-primary btn-lg" id="otDayApprove">确认通过</button>';
     }
     if (CAN_REVIEW && st === 'approved') {
       foot += '<button class="btn btn-ghost" id="otDayReopen">撤销确认</button>';
@@ -2274,7 +2303,11 @@
     api('/api/overtime/day-review/' + encodeURIComponent(s.date) + '/' + action, { method: 'POST', body: { note: note } })
       .then(function () {
         toast(action === 'approve' ? '已确认通过' : '已驳回');
-        loadOtDay();
+        if (action === 'approve') {
+          closeModal('otDayModal');   // 确认通过后自动关闭页面
+        } else {
+          loadOtDay();
+        }
         loadOvertime();
       }).catch(function (e) { toast(e.message); });
   }
@@ -3002,6 +3035,11 @@
       loadReport();
     });
 
+    // v1.0.4：登记明细页的管理员确认大按钮（无需切到统计汇总页）
+    $('otAdminConfirmBtn').addEventListener('click', function () {
+      var pending = (otState.days || []).filter(function (d) { return d.status === 'pending'; });
+      openOtDay(pending.length ? pending[0].date : todayStr());
+    });
     // v1.0.1：日加补贴（人员名单 / 登记 / 每日汇总表）
     $('otAddBtn').addEventListener('click', function () { openOtEdit(null); });
     $('otMonth').addEventListener('change', function () {

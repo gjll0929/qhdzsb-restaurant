@@ -203,6 +203,10 @@
       <button class="cat-chip" data-ottab="stats">统计汇总</button>
     </div>
     <div id="otRecordsTab">
+      <div class="ot-admin-confirm-bar" id="otAdminConfirmBar" style="display:none">
+        <button type="button" class="btn btn-primary btn-lg" id="otAdminConfirmBtn">管理员确认每日补贴汇总</button>
+        <div class="ot-admin-confirm-tip" id="otAdminConfirmTip"></div>
+      </div>
       <div class="report-toolbar">
         <input type="month" id="otMonth" class="field-input" title="按月份筛选">
         <input id="otKeyword" class="field-input" placeholder="搜索姓名 / 备注" autocomplete="off">
@@ -243,7 +247,7 @@
             <span>至</span>
             <input id="ot_end" type="time" class="field-input" step="60">
           </div>
-          <div class="ot-rule-tip">早8:29前 / 晚18:31后 +10元/人·次；早6:29前 / 晚21:31后再重新计发10元/人·次（以对客服务起止时间为计算点）；值班 10元/人·次。</div>
+          <div class="ot-rule-tip">上午（按开始时间）：6:55前 ¥20、8:55前 ¥10；下午（按结束时间）：21:05后 ¥10、22:35后 ¥20；中午：服务时段与 13:35–15:55 有交集另加 ¥10。各项可叠加（每档 10 元/人·次）；值班 10 元/人·次。</div>
         </div>
         <div class="form-row">
           <label>补贴人员（勾选，可多选）<b>*</b></label>
@@ -251,6 +255,10 @@
           <div class="ot-roster-hint" id="otPersonHint"></div>
         </div>
         <div class="form-row"><label>备注</label><input id="ot_note" class="field-input" placeholder="可选，如 晚宴接待" maxlength="120"></div>
+        <div class="form-row">
+          <label>现场照片（可选，最多 4 张）</label>
+          <div class="photo-grid" id="otPhotos"></div>
+        </div>
         <div class="ot-preview"><span id="otPreviewRule">每人 ¥0.00 × 0 人</span><b id="otPreview">¥0.00</b></div>
       </div>
       <div class="modal-foot">

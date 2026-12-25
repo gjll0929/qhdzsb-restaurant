@@ -416,6 +416,7 @@ def init_db():
         ("start_time", "TEXT NOT NULL DEFAULT ''"),
         ("end_time", "TEXT NOT NULL DEFAULT ''"),
         ("tier", "INTEGER NOT NULL DEFAULT 0"),
+        ("photos", "TEXT NOT NULL DEFAULT '[]'"),   # v1.0.4：补贴现场照片（最多 4 张）
     ):
         if col not in ot_cols:
             db.execute(f"ALTER TABLE overtime_records ADD COLUMN {col} {ddl}")
@@ -2133,11 +2134,14 @@ def api_settlement_report_export():
 
 # ----------------------------- v1.0.1：日加补贴（结算员登记 / 管理员确认审核） -----------------------------
 SUBSIDY_TYPES = ("日加补贴", "值班")
-SUBSIDY_UNIT = 10                                  # 元/人·次
-SUBSIDY_T1_START = 8 * 60 + 29                     # 早 8:29 前（含 8:29）
-SUBSIDY_T1_END = 18 * 60 + 31                      # 晚 18:31 后（含 18:31）
-SUBSIDY_T2_START = 6 * 60 + 29                     # 早 6:29 前（含 6:29）
-SUBSIDY_T2_END = 21 * 60 + 31                      # 晚 21:31 后（含 21:31）
+SUBSIDY_UNIT = 10                                  # 每档 10 元/人·次
+# v1.0.4：上午、下午各计一次（可叠加）；中午与服务时段有交集另加一档
+SUBSIDY_AM_T2 = 6 * 60 + 55                        # 上午 6:55 前 → 2 档（20 元）
+SUBSIDY_AM_T1 = 8 * 60 + 55                        # 上午 8:55 前 → 1 档（10 元）
+SUBSIDY_PM_T1 = 21 * 60 + 5                        # 下午 21:05 后 → 1 档（10 元）
+SUBSIDY_PM_T2 = 22 * 60 + 35                       # 下午 22:35 后 → 2 档（20 元）
+SUBSIDY_NOON_START = 13 * 60 + 35                  # 中午时段起 13:35
+SUBSIDY_NOON_END = 15 * 60 + 55                    # 中午时段止 15:55
 OT_DAY_STATUS_TEXT = {"unsubmitted": "待提交", "pending": "待管理员确认", "approved": "已确认", "rejected": "已驳回"}
 HM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
@@ -2153,26 +2157,39 @@ def _ot_parse_hm(raw, label):
 def calc_subsidy(ot_type, start_raw="", end_raw=""):
     """计算每人每次补贴金额，返回 (amount, tier, start_txt, end_txt, desc)。
 
-    规则（以对客服务终始为时间计算点）：
-    - 日加补贴：早 8:29 前 / 晚 18:31 后 担负工作任务的，按 10 元/人·次计发；
-      早 6:29 前 / 晚 21:31 后 担负工作任务的，按 10 元/人·次重新计发（在上一档基础上再加 10，合计 20 元/人·次）。
-    - 值班：按 10 元/人·次计发。
+    规则（以对客服务起止时间为计算点，每档 10 元/人·次，各项可叠加）：
+    - 值班：固定 1 档 10 元。
+    - 日加补贴：
+      上午（看开始时间）：6:55 前 2 档；6:55 后至 8:55 前 1 档；
+      下午（看结束时间）：21:05 后 1 档；22:35 后 2 档；
+      中午：服务时段与 13:35–15:55 有交集，另加 1 档。
     """
     if ot_type == "值班":
-        return SUBSIDY_UNIT, 0, "", "", "值班 10 元/人·次"
+        return SUBSIDY_UNIT, 1, "", "", "值班 10 元/人·次"
     if ot_type != "日加补贴":
         raise ValueError("补贴类型只能是 日加补贴 / 值班")
     s_min, s_txt = _ot_parse_hm(start_raw, "开始时间")
     e_min, e_txt = _ot_parse_hm(end_raw, "结束时间")
-    t1 = s_min <= SUBSIDY_T1_START or e_min >= SUBSIDY_T1_END
-    t2 = s_min <= SUBSIDY_T2_START or e_min >= SUBSIDY_T2_END
-    tier = (1 if t1 else 0) + (1 if t2 else 0)
+    parts = []
+    tier = 0
+    if s_min <= SUBSIDY_AM_T2:
+        tier += 2
+        parts.append("上午6:55前 20元")
+    elif s_min <= SUBSIDY_AM_T1:
+        tier += 1
+        parts.append("上午8:55前 10元")
+    if e_min >= SUBSIDY_PM_T2:
+        tier += 2
+        parts.append("下午22:35后 20元")
+    elif e_min >= SUBSIDY_PM_T1:
+        tier += 1
+        parts.append("下午21:05后 10元")
+    if s_min <= e_min and s_min <= SUBSIDY_NOON_END and e_min >= SUBSIDY_NOON_START:
+        tier += 1
+        parts.append("中午13:35-15:55 10元")
     if tier == 0:
-        raise ValueError("对客服务时间未达到补贴时段（早8:29前 / 晚18:31后），无需计发日加补贴")
-    if tier == 2:
-        desc = "早6:29前/晚21:31后 双档：10 元/人·次 + 重新计发 10 元/人·次"
-    else:
-        desc = "早8:29前/晚18:31后 一档：10 元/人·次"
+        raise ValueError("对客服务时间未达到补贴时段（上午8:55前 / 下午21:05后 / 中午13:35-15:55）")
+    desc = " + ".join(parts) + f" = {tier * SUBSIDY_UNIT} 元/人·次"
     return tier * SUBSIDY_UNIT, tier, s_txt, e_txt, desc
 
 
@@ -2184,6 +2201,10 @@ def overtime_to_dict(row):
         d[k] = d.get(k) or ""
     # 旧版（v6）加班记录没有批次号，前端按只读旧记录展示
     d["legacy"] = not bool(d.get("batch_no"))
+    try:
+        d["photos"] = json.loads(d.get("photos") or "[]")
+    except Exception:
+        d["photos"] = []
     return d
 
 
@@ -2249,8 +2270,10 @@ def _ot_parse_payload(db, data):
     amount, tier, s_txt, e_txt, desc = calc_subsidy(ot_type, data.get("start_time"), data.get("end_time"))
     persons = _ot_validate_persons(db, data)
     note = str(data.get("note") or "").strip()[:120]
+    photos = parse_image_list(data.get("photos"), "ot", 4)
     return {"work_date": work_date, "ot_type": ot_type, "amount": amount, "tier": tier,
-            "start_time": s_txt, "end_time": e_txt, "desc": desc, "persons": persons, "note": note}
+            "start_time": s_txt, "end_time": e_txt, "desc": desc, "persons": persons,
+            "note": note, "photos": photos}
 
 
 def _overtime_rows(db, month, keyword="", date=None):
@@ -2346,10 +2369,10 @@ def api_create_overtime():
         cur = db.execute(
             """INSERT INTO overtime_records
                (person_name, work_date, ot_type, hours, base_rate, multiplier, amount, note, operator,
-                created_at, updated_at, batch_no, start_time, end_time, tier)
-               VALUES (?, ?, ?, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                created_at, updated_at, batch_no, start_time, end_time, tier, photos)
+               VALUES (?, ?, ?, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (nm, f["work_date"], f["ot_type"], f["amount"], f["note"], session.get("username", ""),
-             ts, ts, batch_no, f["start_time"], f["end_time"], f["tier"]),
+             ts, ts, batch_no, f["start_time"], f["end_time"], f["tier"], json.dumps(f["photos"], ensure_ascii=False)),
         )
         ids.append(cur.lastrowid)
     _ot_reset_day_review(db, f["work_date"])
@@ -2383,10 +2406,10 @@ def api_update_overtime_batch(batch_no):
         cur = db.execute(
             """INSERT INTO overtime_records
                (person_name, work_date, ot_type, hours, base_rate, multiplier, amount, note, operator,
-                created_at, updated_at, batch_no, start_time, end_time, tier)
-               VALUES (?, ?, ?, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                created_at, updated_at, batch_no, start_time, end_time, tier, photos)
+               VALUES (?, ?, ?, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (nm, f["work_date"], f["ot_type"], f["amount"], f["note"], old[0]["operator"],
-             created_at, ts, batch_no, f["start_time"], f["end_time"], f["tier"]),
+             created_at, ts, batch_no, f["start_time"], f["end_time"], f["tier"], json.dumps(f["photos"], ensure_ascii=False)),
         )
         ids.append(cur.lastrowid)
     for d in old_dates | {f["work_date"]}:
@@ -2409,6 +2432,10 @@ def api_update_overtime(rid):
     if not row["batch_no"]:
         return jsonify({"ok": False, "error": "旧版加班记录不支持修改，可删除后按日加补贴重新登记"}), 400
     data = request.get_json(silent=True) or {}
+    try:
+        old_photos = json.loads(row["photos"] or "[]")
+    except Exception:
+        old_photos = []
     merged = {
         "work_date": data.get("work_date", row["work_date"]),
         "type": data.get("type") or data.get("ot_type") or row["ot_type"],
@@ -2416,6 +2443,7 @@ def api_update_overtime(rid):
         "end_time": data.get("end_time", row["end_time"]),
         "persons": [data.get("person_name", row["person_name"])],
         "note": data.get("note", row["note"]),
+        "photos": data.get("photos", old_photos),
     }
     try:
         f = _ot_parse_payload(db, merged)
@@ -2425,9 +2453,9 @@ def api_update_overtime(rid):
         return jsonify({"ok": False, "error": str(e)}), 400
     db.execute(
         """UPDATE overtime_records SET person_name=?, work_date=?, ot_type=?, amount=?, note=?,
-           start_time=?, end_time=?, tier=?, updated_at=? WHERE id=?""",
+           start_time=?, end_time=?, tier=?, photos=?, updated_at=? WHERE id=?""",
         (f["persons"][0], f["work_date"], f["ot_type"], f["amount"], f["note"],
-         f["start_time"], f["end_time"], f["tier"], now(), rid),
+         f["start_time"], f["end_time"], f["tier"], json.dumps(f["photos"], ensure_ascii=False), now(), rid),
     )
     for d in (row["work_date"], f["work_date"]):
         _ot_reset_day_review(db, d)
